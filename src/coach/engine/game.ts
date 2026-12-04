@@ -1,5 +1,6 @@
 import type { ActionResult, Dir, PlacedTile } from './types';
-import { Board, Pos } from './board';
+import { Board, DIR_OFFSET, Pos } from './board';
+import { rotatedSegments } from './geometry';
 import { Deck, Rng, TileStat } from './deck';
 import { FeatureGraph } from './features';
 import { Meeples } from './meeples';
@@ -446,9 +447,90 @@ export class Game {
     const player = this.activePlayer();
     const def = TILE_BY_ID[defId];
     const out: AiMove[] = [];
+    const placements = this.board.legalPlacements(defId);
+    if (this.meeples.supply(player) <= 0) {
+      for (const p of placements) out.push({ x: p.x, y: p.y, rot: p.rot });
+      return out;
+    }
+    // A meeple may go on a segment of the new tile unless the feature it ends up in
+    // is claimed. The new tile carries no meeple, so that feature is claimed iff it
+    // includes a claimed component of the current graph. The segment's feature is
+    // the components it touches across its edges, plus those of any other segment
+    // of the new tile joined to it through a shared component (e.g. a field that
+    // wraps around a neighbour): no need to rebuild the graph per candidate.
+    const claimed = new Set<string>();
+    for (const m of this.meeples.all()) {
+      const c = this.graph.componentOf(m.x, m.y, m.i);
+      if (c) claimed.add(c.id);
+    }
+    const nbSegs = new Map<string, ReturnType<typeof rotatedSegments>>();
+    const segsAt = (x: number, y: number) => {
+      const k = `${x},${y}`;
+      let segs = nbSegs.get(k);
+      if (segs === undefined) {
+        const t = this.board.at(x, y);
+        segs = t ? rotatedSegments(TILE_BY_ID[t.defId], t.rot) : [];
+        nbSegs.set(k, segs);
+      }
+      return segs;
+    };
+    const ownSegs = new Map<number, ReturnType<typeof rotatedSegments>>();
+    for (const p of placements) {
+      out.push({ x: p.x, y: p.y, rot: p.rot });
+      let segs = ownSegs.get(p.rot);
+      if (!segs) ownSegs.set(p.rot, (segs = rotatedSegments(def, p.rot)));
+      // components each segment touches
+      const touches = segs.map((s) => {
+        const ids: string[] = [];
+        const add = (dx: number, dy: number, pick: (q: ReturnType<typeof rotatedSegments>[number]) => boolean) => {
+          const ns = segsAt(p.x + dx, p.y + dy);
+          const j = ns.findIndex(pick);
+          if (j < 0) return;
+          const c = this.graph.componentOf(p.x + dx, p.y + dy, j);
+          if (c) ids.push(c.id);
+        };
+        if (s.kind === 'city' || s.kind === 'road')
+          for (const d of s.edges) {
+            const off = DIR_OFFSET[d];
+            const facing = ((d + 2) % 4) as Dir;
+            add(off.x, off.y, (n) => n.kind === s.kind && n.edges.includes(facing));
+          }
+        else if (s.kind === 'field')
+          for (const n of s.nodes) {
+            const d = Math.floor(n / 2);
+            const off = DIR_OFFSET[d];
+            const paired = 2 * ((d + 2) % 4) + (1 - (n % 2));
+            add(off.x, off.y, (q) => q.kind === 'field' && q.nodes.includes(paired));
+          }
+        return ids;
+      });
+      // group segments joined through a shared component; a group is claimed if
+      // any component it touches is
+      const group = segs.map((_s, i) => i);
+      const root = (i: number): number => (group[i] === i ? i : (group[i] = root(group[i])));
+      for (let i = 0; i < segs.length; i++)
+        for (let j = i + 1; j < segs.length; j++)
+          if (touches[i].some((id) => touches[j].includes(id))) group[root(i)] = root(j);
+      const bad = new Set<number>();
+      touches.forEach((ids, i) => {
+        if (ids.some((id) => claimed.has(id))) bad.add(root(i));
+      });
+      segs.forEach((_s, i) => {
+        if (!bad.has(root(i))) out.push({ x: p.x, y: p.y, rot: p.rot, meeple: i });
+      });
+    }
+    return out;
+  }
+
+  /** The original (slow) legalMoves: rebuilds the graph per candidate. For tests. */
+  legalMovesReference(): AiMove[] {
+    if (!this.currentTile || this.phase !== 'place') return [];
+    const defId = this.currentTile.defId;
+    const player = this.activePlayer();
+    const def = TILE_BY_ID[defId];
+    const out: AiMove[] = [];
     for (const p of this.board.legalPlacements(defId)) {
       out.push({ x: p.x, y: p.y, rot: p.rot });
-      // meeple options: place the candidate, rebuild the graph, test each segment
       this.board.place({ defId, rot: p.rot, x: p.x, y: p.y });
       const g = new FeatureGraph(this.board);
       def.segments.forEach((_s, i) => {
