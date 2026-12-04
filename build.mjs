@@ -16,6 +16,15 @@ if (existsSync('public/tiles')) {
   console.warn('⚠  public/tiles not found. Run: npm run copy-tiles');
 }
 
+// Coach: the network (ONNX) and onnxruntime's WebAssembly binary
+mkdirSync('dist/coach', { recursive: true });
+if (existsSync('public/coach/model.onnx')) copyFileSync('public/coach/model.onnx', 'dist/coach/model.onnx');
+else console.warn('⚠  public/coach/model.onnx not found. Run: npm run sync-coach');
+copyFileSync('public/offscreen.html', 'dist/offscreen.html');
+// the WebGPU build of onnxruntime (falls back to the CPU) loads the asyncify binary
+for (const f of ['ort-wasm-simd-threaded.asyncify.wasm', 'ort-wasm-simd-threaded.asyncify.mjs'])
+  copyFileSync(`node_modules/onnxruntime-web/dist/${f}`, `dist/coach/${f}`);
+
 // Copy icons if present
 if (existsSync('public/icons')) {
   mkdirSync('dist/icons', { recursive: true });
@@ -50,6 +59,18 @@ if (watch) {
   console.log('Watching for changes…');
 } else {
   await Promise.all([
+    esbuild.build({
+      ...shared,
+      entryPoints: ['src/background/background.ts'],
+      outfile: 'dist/background.js',
+      format: 'esm',
+    }),
+    esbuild.build({
+      ...shared,
+      entryPoints: ['src/offscreen/offscreen.ts'],
+      outfile: 'dist/offscreen.js',
+      format: 'esm',
+    }),
     esbuild.build({
       ...shared,
       entryPoints: ['src/content/content.ts'],

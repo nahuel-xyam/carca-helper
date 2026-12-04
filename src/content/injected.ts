@@ -10,7 +10,7 @@
  *   3. Send full state after every notif_playTile.
  */
 
-import { computePartialScores } from '../engine/live-score';
+import { readBgaView } from '../coach/bga-view';
 
 const SOURCE = 'CTT_';
 
@@ -140,3 +140,16 @@ window.addEventListener('message', (ev: MessageEvent) => {
 });
 
 tryInit();
+
+// Coach: post the live table whenever it changes (cheap DOM read, every 700 ms)
+let lastView = '';
+setInterval(() => {
+  try {
+    const view = readBgaView();
+    if (!view) return;
+    const json = JSON.stringify(view);
+    if (json === lastView) return;
+    lastView = json;
+    window.postMessage({ source: SOURCE, type: 'COACH_VIEW', view }, '*');
+  } catch { /* ignore */ }
+}, 700);
