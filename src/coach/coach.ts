@@ -20,12 +20,15 @@ import { rotatedEdges, rotatedSegments } from './engine/geometry';
 import type { AiMove } from './ai/move';
 import { clearOverlay, renderOverlay, type Suggestion } from './overlay';
 import type { EvalRequest, EvalResponse, SearchRequest, SearchResponse } from './protocol';
+import { coachEnabled, setCoachEnabled } from './access';
+import { setCoachStatus, showCoachToggle } from '../panel/panel';
 
 const TOP = 5;
 const BUDGET_MS = 5000; // search time per decision
 let lastKey = '';
 let busy = false;
 let pending: BgaView | null = null;
+let lastView: BgaView | null = null;
 let shown: { key: string; suggestions: Suggestion[]; view: BgaView } | null = null;
 
 /** What identifies a decision: the board, the meeples, whose turn and the tile in hand. */
@@ -85,9 +88,11 @@ async function think(view: BgaView) {
   });
   if (!res.ok || !res.logits) {
     console.warn('[coach] evaluación falló:', res.error);
+    setCoachStatus(`no disponible: ${res.error ?? 'error del motor'}`);
     lastKey = '';
     return;
   }
+  setCoachStatus('');
   const max = Math.max(...res.logits);
   const p = res.logits.map((l) => Math.exp(l - max));
   const sum = p.reduce((a, b) => a + b, 0);
@@ -160,13 +165,29 @@ async function think(view: BgaView) {
 }
 
 function draw() {
-  if (!shown) return;
+  if (!shown || !coachEnabled()) return;
   const v = shown.view;
   const color = Object.entries(v.colors).find(([, id]) => id === v.active)?.[0] ?? 'ffffff';
   renderOverlay(shown.suggestions, { tileSize: v.tileSize, artStyle: v.handArtStyle ?? '', spots: v.handSpots, color });
 }
 
+let toggleShown = false;
+
 async function onView(view: BgaView) {
+  if (!toggleShown) {
+    // views only arrive for the allowed accounts (content/injected.ts)
+    toggleShown = true;
+    showCoachToggle(coachEnabled(), (on) => {
+      setCoachEnabled(on);
+      lastKey = '';
+      shown = null;
+      clearOverlay();
+      if (on && lastView) void onView(lastView);
+    });
+  }
+  lastView = view;
+  if (!coachEnabled()) return;
+  if (!view.supported) setCoachStatus(view.reason ? `no disponible: ${view.reason}` : '');
   const ready = view.supported && view.myTurn && view.stateName === 'playTile' && !!view.handType;
   if (!ready) {
     lastKey = '';
