@@ -1,10 +1,13 @@
 /**
- * Draws the coach's suggestions on BGA's board. Everything goes inside
- * #map_scrollable_oversurface, the layer BGA pans and zooms, so the boxes follow
- * the board. Each suggestion is a small box in its cell, holding the rank, a mini
- * preview of the tile in the suggested rotation and, if any, the meeple. A cell
- * can hold several boxes (same cell, other rotation or meeple). Hovering a box
- * shows the full-size tile ghosted in place.
+ * Draws the coach's suggestions. Two parts:
+ *  - on BGA's board (inside #map_scrollable_oversurface, the layer BGA pans and
+ *    zooms): a green outline on each suggested cell with the ranks of the
+ *    suggestions that go there ("1 5"). Transparent and click-through, so placing
+ *    the tile and BGA's own tooltips work as usual.
+ *  - a floating list on the left: one row per suggestion with the tile in the
+ *    suggested rotation and the meeple, the chance of winning and the details.
+ *    Hovering (or tapping) a row shows the tile ghosted in its cell.
+ * The list can be dragged by its header; its place is remembered.
  */
 
 export interface Suggestion {
@@ -27,26 +30,40 @@ export interface OverlayInfo {
 }
 
 const ROOT_ID = 'ctt-coach';
+const LIST_ID = 'ctt-coach-list';
 const STYLE_ID = 'ctt-coach-style';
-const SLOTS: [number, number][] = [[0, 0], [1, 0], [0, 1], [1, 1], [0.5, 0.5]];
+const POS_KEY = 'ctt_coach_list_pos';
+const MINI = 44; // tile preview size in the list, px
 const KIND_ES: Record<string, string> = { city: 'ciudad', road: 'camino', field: 'campo', cloister: 'monasterio' };
 
 const CSS = `
 #${ROOT_ID} { position:absolute; left:0; top:0; width:0; height:0; z-index:50; pointer-events:none; }
-#${ROOT_ID} .ctt-box { position:absolute; box-sizing:border-box; border:2px solid #ffd400; border-radius:6px;
-  background:rgba(20,20,20,.55); pointer-events:auto; cursor:help; overflow:visible; box-shadow:0 1px 4px rgba(0,0,0,.6); }
-#${ROOT_ID} .ctt-box.r1 { border-color:#2ecc40; border-width:3px; }
-#${ROOT_ID} .ctt-mini { position:absolute; left:0; top:0; transform-origin:0 0; }
-#${ROOT_ID} .ctt-art { position:absolute; inset:0; }
-#${ROOT_ID} .ctt-rank { position:absolute; left:-7px; top:-7px; min-width:18px; height:18px; border-radius:9px; padding:0 3px;
-  background:#ffd400; color:#111; font:bold 13px/18px Arial,sans-serif; text-align:center; box-shadow:0 1px 3px rgba(0,0,0,.6); }
-#${ROOT_ID} .r1 .ctt-rank { background:#2ecc40; color:#fff; }
-#${ROOT_ID} .ctt-pct { position:absolute; right:1px; bottom:0; font:bold 10px/12px Arial,sans-serif; color:#fff;
-  text-shadow:0 0 3px #000, 0 0 2px #000; }
-#${ROOT_ID} .ctt-meeple { position:absolute; width:22%; height:22%; margin:-11% 0 0 -11%; border-radius:50%;
-  border:2px solid #fff; box-shadow:0 0 4px #000; }
-#${ROOT_ID} .ctt-ghost { position:absolute; opacity:.8; pointer-events:none; outline:3px dashed #ffd400; display:none; }
-#${ROOT_ID} .ctt-box:hover { z-index:5; }
+#${ROOT_ID} .ctt-cell { position:absolute; box-sizing:border-box; border:3px solid #2ecc40; border-radius:4px;
+  background:transparent; pointer-events:none; box-shadow:0 0 0 1px rgba(0,0,0,.45), inset 0 0 0 1px rgba(0,0,0,.35); }
+#${ROOT_ID} .ctt-cell.hot { border-color:#ffd400; border-width:4px; }
+#${ROOT_ID} .ctt-ranks { position:absolute; left:3px; top:3px; display:flex; gap:3px; }
+#${ROOT_ID} .ctt-rank, #${LIST_ID} .ctt-rank { min-width:18px; height:18px; border-radius:9px; padding:0 3px; box-sizing:border-box;
+  background:#2ecc40; color:#fff; font:bold 12px/18px Arial,sans-serif; text-align:center; box-shadow:0 1px 3px rgba(0,0,0,.6); }
+#${ROOT_ID} .ctt-ghost { position:absolute; opacity:.8; pointer-events:none; display:none; }
+#${ROOT_ID} .ctt-meeple, #${LIST_ID} .ctt-meeple { position:absolute; width:22%; height:22%; margin:-11% 0 0 -11%; border-radius:50%;
+  border:2px solid #fff; box-shadow:0 0 4px #000; box-sizing:border-box; }
+#${ROOT_ID} .ctt-art, #${LIST_ID} .ctt-art { position:absolute; inset:0; }
+
+#${LIST_ID} { position:fixed; left:12px; top:110px; z-index:2147483646; width:210px; background:#1e1e24; color:#eee;
+  border:1px solid #444; border-radius:8px; box-shadow:0 4px 18px rgba(0,0,0,.5); font:12px/1.3 system-ui,sans-serif;
+  user-select:none; overflow:hidden; }
+#${LIST_ID} .ctt-lhead { background:#4a3728; color:#f5e6d0; padding:4px 8px; font-weight:700; cursor:move; touch-action:none;
+  display:flex; justify-content:space-between; }
+#${LIST_ID} .ctt-lhead span:last-child { font-weight:400; opacity:.8; }
+#${LIST_ID} .ctt-row { display:flex; align-items:center; gap:7px; padding:4px 6px; cursor:pointer; border-top:1px solid #333; }
+#${LIST_ID} .ctt-row:hover, #${LIST_ID} .ctt-row.hot { background:#34343d; }
+#${LIST_ID} .ctt-tile { position:relative; flex:none; width:${MINI}px; height:${MINI}px; border-radius:3px; overflow:hidden; }
+#${LIST_ID} .ctt-mini { position:absolute; left:0; top:0; transform-origin:0 0; }
+#${LIST_ID} .ctt-info { flex:1; min-width:0; }
+#${LIST_ID} .ctt-win { font-size:15px; font-weight:700; color:#7ee08a; }
+#${LIST_ID} .ctt-bar { height:4px; background:#333; border-radius:2px; margin:2px 0; }
+#${LIST_ID} .ctt-bar div { height:100%; background:#2ecc40; border-radius:2px; }
+#${LIST_ID} .ctt-det { color:#aaa; font-size:11px; }
 `;
 
 function ensureStyle() {
@@ -77,71 +94,159 @@ function art(info: OverlayInfo, s: Suggestion): HTMLElement {
   return a;
 }
 
+function details(s: Suggestion): string {
+  const meeple = s.meepleKind ? `meeple en ${KIND_ES[s.meepleKind] ?? s.meepleKind}` : 'sin meeple';
+  const parts = [meeple];
+  if (s.margin != null) {
+    const m = Math.round(s.margin);
+    parts.push(`${m > 0 ? '+' : ''}${m} pts`);
+  }
+  parts.push(`top ${Math.round(s.prob * 100)}%`);
+  return parts.join(' · ');
+}
+
+function tooltip(s: Suggestion): string {
+  const meeple = s.meepleKind ? `con meeple en ${KIND_ES[s.meepleKind] ?? s.meepleKind}` : 'sin meeple';
+  if (s.win == null) return `Sugerencia ${s.rank}: ${meeple} (calculando probabilidad de ganar…)`;
+  const m = s.margin != null ? Math.round(s.margin) : null;
+  return (
+    `Sugerencia ${s.rank}: ${meeple}\n` +
+    `Probabilidad estimada de ganar el partido: ${Math.round(s.win * 100)}%` +
+    (m != null ? `\nDiferencia final esperada: ${m > 0 ? '+' : ''}${m} puntos` : '') +
+    `\n(los jugadores fuertes la eligen el ${Math.round(s.prob * 100)}% de las veces)`
+  );
+}
+
+function rank(n: number): HTMLElement {
+  const r = document.createElement('div');
+  r.className = 'ctt-rank';
+  r.textContent = String(n);
+  return r;
+}
+
+/** Drag the list by its header (mouse and touch); the place is kept in localStorage. */
+function draggable(list: HTMLElement, handle: HTMLElement) {
+  try {
+    const saved = JSON.parse(localStorage.getItem(POS_KEY) ?? 'null');
+    if (saved && typeof saved.x === 'number') {
+      list.style.left = `${Math.min(Math.max(0, saved.x), innerWidth - 60)}px`;
+      list.style.top = `${Math.min(Math.max(0, saved.y), innerHeight - 30)}px`;
+    }
+  } catch {
+    /* ignore */
+  }
+  handle.addEventListener('pointerdown', (ev) => {
+    const r = list.getBoundingClientRect();
+    const dx = ev.clientX - r.left;
+    const dy = ev.clientY - r.top;
+    handle.setPointerCapture(ev.pointerId);
+    const move = (e: PointerEvent) => {
+      list.style.left = `${Math.min(Math.max(0, e.clientX - dx), innerWidth - 60)}px`;
+      list.style.top = `${Math.min(Math.max(0, e.clientY - dy), innerHeight - 30)}px`;
+    };
+    const up = () => {
+      handle.removeEventListener('pointermove', move);
+      handle.removeEventListener('pointerup', up);
+      localStorage.setItem(POS_KEY, JSON.stringify({ x: parseInt(list.style.left), y: parseInt(list.style.top) }));
+    };
+    handle.addEventListener('pointermove', move);
+    handle.addEventListener('pointerup', up);
+  });
+}
+
 export function clearOverlay() {
   document.getElementById(ROOT_ID)?.remove();
+  document.getElementById(LIST_ID)?.remove();
 }
 
 export function renderOverlay(suggestions: Suggestion[], info: OverlayInfo): boolean {
   const surface = document.getElementById('map_scrollable_oversurface');
   if (!surface) return false;
   ensureStyle();
+  // keep the list's scroll/hover state simple: rebuild both parts
   clearOverlay();
   const root = document.createElement('div');
   root.id = ROOT_ID;
   const T = info.tileSize;
-  const box = Math.round(T * 0.46);
-  const used = new Map<string, number>();
 
+  // board: one outlined cell per position, with the ranks that go there
+  const cells = new Map<string, { el: HTMLElement; ranks: HTMLElement }>();
   for (const s of suggestions) {
     const key = `${s.x},${s.y}`;
-    const slot = SLOTS[Math.min(used.get(key) ?? 0, SLOTS.length - 1)];
-    used.set(key, (used.get(key) ?? 0) + 1);
+    let c = cells.get(key);
+    if (!c) {
+      const el = document.createElement('div');
+      el.className = 'ctt-cell';
+      Object.assign(el.style, { left: `${s.x * T}px`, top: `${s.y * T}px`, width: `${T}px`, height: `${T}px` });
+      const ranks = document.createElement('div');
+      ranks.className = 'ctt-ranks';
+      el.appendChild(ranks);
+      c = { el, ranks };
+      cells.set(key, c);
+    }
+    c.ranks.appendChild(rank(s.rank));
+  }
 
+  // list
+  const list = document.createElement('div');
+  list.id = LIST_ID;
+  const head = document.createElement('div');
+  head.className = 'ctt-lhead';
+  const searching = suggestions.some((s) => s.win == null);
+  head.innerHTML = `<span>Sugerencias</span><span>${searching ? 'pensando…' : 'ganar %'}</span>`;
+  list.appendChild(head);
+  draggable(list, head);
+
+  let pinned: HTMLElement | null = null;
+  for (const s of suggestions) {
     const ghost = document.createElement('div');
     ghost.className = 'ctt-ghost';
     Object.assign(ghost.style, { left: `${s.x * T}px`, top: `${s.y * T}px`, width: `${T}px`, height: `${T}px` });
     ghost.appendChild(art(info, s));
+    root.appendChild(ghost);
+    const cell = cells.get(`${s.x},${s.y}`)!.el;
 
-    const b = document.createElement('div');
-    b.className = `ctt-box r${s.rank}`;
-    const pad = (T - 2 * box) / 3;
-    Object.assign(b.style, {
-      left: `${s.x * T + pad + slot[0] * (box + pad)}px`,
-      top: `${s.y * T + pad + slot[1] * (box + pad)}px`,
-      width: `${box}px`,
-      height: `${box}px`,
-    });
+    const row = document.createElement('div');
+    row.className = 'ctt-row';
+    row.title = tooltip(s);
+    row.appendChild(rank(s.rank));
+    const tile = document.createElement('div');
+    tile.className = 'ctt-tile';
     const mini = document.createElement('div');
     mini.className = 'ctt-mini';
-    Object.assign(mini.style, { width: `${T}px`, height: `${T}px`, transform: `scale(${(box - 4) / T})` });
+    Object.assign(mini.style, { width: `${T}px`, height: `${T}px`, transform: `scale(${MINI / T})` });
     mini.appendChild(art(info, s));
-    b.appendChild(mini);
-    const rank = document.createElement('div');
-    rank.className = 'ctt-rank';
-    rank.textContent = String(s.rank);
-    b.appendChild(rank);
-    const pct = document.createElement('div');
-    pct.className = 'ctt-pct';
-    const meeple = s.meepleKind ? `con meeple en ${KIND_ES[s.meepleKind] ?? s.meepleKind}` : 'sin meeple';
-    if (s.win != null) {
-      pct.textContent = `${Math.round(s.win * 100)}%`;
-      const m = s.margin != null ? Math.round(s.margin) : null;
-      b.title =
-        `Sugerencia ${s.rank}: ${meeple}\n` +
-        `Probabilidad estimada de ganar el partido: ${Math.round(s.win * 100)}%` +
-        (m != null ? `\nDiferencia final esperada: ${m > 0 ? '+' : ''}${m} puntos` : '') +
-        `\n(los jugadores fuertes la eligen el ${Math.round(s.prob * 100)}% de las veces)`;
-    } else {
-      pct.textContent = '…';
-      b.title = `Sugerencia ${s.rank}: ${meeple} (calculando probabilidad de ganar…)`;
-    }
-    b.appendChild(pct);
-    b.addEventListener('mouseenter', () => (ghost.style.display = 'block'));
-    b.addEventListener('mouseleave', () => (ghost.style.display = 'none'));
+    tile.appendChild(mini);
+    row.appendChild(tile);
+    const inf = document.createElement('div');
+    inf.className = 'ctt-info';
+    const win = s.win != null ? Math.round(s.win * 100) : null;
+    inf.innerHTML =
+      `<div class="ctt-win">${win != null ? `${win}%` : '…'}</div>` +
+      `<div class="ctt-bar"><div style="width:${win ?? 0}%"></div></div>` +
+      `<div class="ctt-det"></div>`;
+    (inf.lastElementChild as HTMLElement).textContent = details(s);
+    row.appendChild(inf);
 
-    root.appendChild(ghost);
-    root.appendChild(b);
+    const show = (on: boolean) => {
+      ghost.style.display = on ? 'block' : 'none';
+      cell.classList.toggle('hot', on);
+      row.classList.toggle('hot', on);
+    };
+    row.addEventListener('mouseenter', () => pinned !== row && show(true));
+    row.addEventListener('mouseleave', () => pinned !== row && show(false));
+    // tap (phone) or click: keep the ghost shown until tapped again
+    row.addEventListener('click', () => {
+      if (pinned && pinned !== row) pinned.dispatchEvent(new Event('ctt-unpin'));
+      pinned = pinned === row ? null : row;
+      show(pinned === row);
+    });
+    row.addEventListener('ctt-unpin', () => show(false));
+    list.appendChild(row);
   }
+  for (const c of cells.values()) root.appendChild(c.el);
+
   surface.appendChild(root);
+  document.body.appendChild(list);
   return true;
 }
