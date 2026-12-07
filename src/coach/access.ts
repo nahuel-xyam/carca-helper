@@ -2,7 +2,7 @@
  * The move coach is alpha: only these BGA accounts see it (lower case). Everyone
  * else gets the tile tracker exactly as before, with no coach work at all.
  */
-export const COACH_PLAYERS = new Set(['hellkkitte', '1nnamed']);
+export const COACH_PLAYERS = new Set(['hellkkitte', '1nnamed', 'maxcachomba']);
 
 export function coachAllowed(name: string | null | undefined): boolean {
   return !!name && COACH_PLAYERS.has(name.trim().toLowerCase());
