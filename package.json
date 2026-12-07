@@ -7,11 +7,13 @@
     "build": "node build.mjs",
     "watch": "node build.mjs --watch",
     "clean": "rm -rf dist",
-    "copy-tiles": "cp -r ../bga-extension/public/tiles public/"
+    "copy-tiles": "cp -r ../bga-extension/public/tiles public/",
+    "sync-coach": "bash scripts/sync-coach.sh"
   },
   "devDependencies": {
     "@types/chrome": "^0.0.268",
     "esbuild": "^0.23.0",
+    "onnxruntime-web": "^1.31.1",
     "typescript": "^5.5.0"
   }
 }

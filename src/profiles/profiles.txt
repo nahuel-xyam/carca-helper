@@ -1,0 +1,22 @@
+# Perfiles de BGA a estudiar. Los primeros --priority (3 por defecto) se bajan antes que el resto.
+https://boardgamearena.com/player?id=90314669
+https://boardgamearena.com/player?id=85089263
+https://boardgamearena.com/player?id=90101428
+https://boardgamearena.com/player?id=90839284
+https://boardgamearena.com/player?id=92635826
+https://boardgamearena.com/player?id=89548012
+https://boardgamearena.com/player?id=96172286
+https://boardgamearena.com/player?id=36269683
+https://boardgamearena.com/player?id=40727257
+https://boardgamearena.com/player?id=84713215
+https://boardgamearena.com/player?id=83858076
+https://boardgamearena.com/player?id=86771532
+https://boardgamearena.com/player?id=87903300
+https://boardgamearena.com/player?id=84205659
+https://boardgamearena.com/player?id=94546376
+https://boardgamearena.com/player?id=94373811
+https://boardgamearena.com/player?id=90943003
+https://boardgamearena.com/player?id=95199738
+
+https://boardgamearena.com/player?id=84051152
+https://boardgamearena.com/player?id=1259869
