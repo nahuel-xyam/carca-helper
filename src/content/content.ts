@@ -1,5 +1,6 @@
 import { Deck, type DeckStats, type PlayerInfo } from '../engine/deck';
 import { createPanel, renderTiles, setRescanHandler } from '../panel/panel';
+import { initCoach } from '../coach/coach';
 
 // This content script only runs in the Carcassonne game iframe
 // (manifest matches *://*.boardgamearena.com/*/carcassonne*).
@@ -54,3 +55,4 @@ function init(): void {
 }
 
 init();
+initCoach();

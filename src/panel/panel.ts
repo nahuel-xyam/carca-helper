@@ -6,6 +6,9 @@ let gridEl: HTMLElement | null = null;
 let totalEl: HTMLElement | null = null;
 let panelEl: HTMLElement | null = null;
 let combinedEl: HTMLElement | null = null;
+let coachRowEl: HTMLElement | null = null;
+let coachToggle: { on: boolean; onChange: (on: boolean) => void } | null = null;
+let coachStatus = '';
 let isOpen = false;
 
 const selectedIds = new Set<string>();
@@ -98,6 +101,12 @@ export function createPanel(getCombinedProb: (a: string, b: string) => number): 
   headerTop.appendChild(totalEl);
   header.appendChild(headerTop);
 
+  // Move suggestions switch (alpha: only shown to the allowed accounts)
+  coachRowEl = document.createElement('div');
+  coachRowEl.className = 'ctt-coach-row ctt-hidden';
+  header.appendChild(coachRowEl);
+  renderCoachRow();
+
   // Scores row (populated by renderTiles)
   const scoresRow = document.createElement('div');
   scoresRow.className = 'ctt-scores';
@@ -134,6 +143,52 @@ export function createPanel(getCombinedProb: (a: string, b: string) => number): 
   root.appendChild(toggle);
 
   document.body.appendChild(root);
+}
+
+/** Shows the move-suggestions switch in the header (only called for allowed accounts). */
+export function showCoachToggle(on: boolean, onChange: (on: boolean) => void): void {
+  coachToggle = { on, onChange };
+  renderCoachRow();
+}
+
+/** A short note under the switch (e.g. why suggestions are unavailable); '' hides it. */
+export function setCoachStatus(text: string): void {
+  if (text === coachStatus) return;
+  coachStatus = text;
+  renderCoachRow();
+}
+
+function renderCoachRow(): void {
+  if (!coachRowEl || !coachToggle) return;
+  const t = coachToggle;
+  coachRowEl.classList.remove('ctt-hidden');
+  coachRowEl.textContent = '';
+  const label = document.createElement('label');
+  label.className = 'ctt-coach-switch';
+  const input = document.createElement('input');
+  input.type = 'checkbox';
+  input.checked = t.on;
+  input.addEventListener('change', (e) => {
+    e.stopPropagation();
+    t.on = input.checked;
+    t.onChange(t.on);
+    renderCoachRow();
+  });
+  const knob = document.createElement('span');
+  knob.className = 'ctt-coach-knob';
+  const text = document.createElement('span');
+  text.textContent = 'Sugerencias de jugadas';
+  const tag = document.createElement('span');
+  tag.className = 'ctt-coach-tag';
+  tag.textContent = 'alpha';
+  label.append(input, knob, text, tag);
+  coachRowEl.appendChild(label);
+  if (t.on && coachStatus) {
+    const st = document.createElement('div');
+    st.className = 'ctt-coach-status';
+    st.textContent = coachStatus;
+    coachRowEl.appendChild(st);
+  }
 }
 
 /** Re-render the tile grid with the latest stats. */
