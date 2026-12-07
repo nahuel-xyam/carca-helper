@@ -27,6 +27,8 @@ export interface OverlayInfo {
   artStyle: string; // background-position of the hand tile art
   spots: Record<string, { xpos: number; ypos: number }> | null;
   color: string; // our meeple colour, 'rrggbb'
+  /** meeples as read from the board, shown so a misread board is easy to spot */
+  meeples?: { free: number; placed: number; rivalFree: number };
 }
 
 const ROOT_ID = 'ctt-coach';
@@ -34,6 +36,8 @@ const LIST_ID = 'ctt-coach-list';
 const STYLE_ID = 'ctt-coach-style';
 const POS_KEY = 'ctt_coach_list_pos';
 const MINI = 44; // tile preview size in the list, px
+/** below this share of the network's intuition, a search pick is flagged as unusual */
+const RARE = 0.02;
 const KIND_ES: Record<string, string> = { city: 'ciudad', road: 'camino', field: 'campo', cloister: 'monasterio' };
 
 const CSS = `
@@ -55,6 +59,8 @@ const CSS = `
 #${LIST_ID} .ctt-lhead { background:#4a3728; color:#f5e6d0; padding:4px 8px; font-weight:700; cursor:move; touch-action:none;
   display:flex; justify-content:space-between; }
 #${LIST_ID} .ctt-lhead span:last-child { font-weight:400; opacity:.8; }
+#${LIST_ID} .ctt-meeples { padding:3px 8px; color:#bbb; font-size:11px; border-top:1px solid #333; display:flex; align-items:center; gap:5px; }
+#${LIST_ID} .ctt-dot { width:9px; height:9px; border-radius:50%; border:1px solid #fff; flex:none; }
 #${LIST_ID} .ctt-row { display:flex; align-items:center; gap:7px; padding:4px 6px; cursor:pointer; border-top:1px solid #333; }
 #${LIST_ID} .ctt-row:hover, #${LIST_ID} .ctt-row.hot { background:#34343d; }
 #${LIST_ID} .ctt-tile { position:relative; flex:none; width:${MINI}px; height:${MINI}px; border-radius:3px; overflow:hidden; }
@@ -64,6 +70,8 @@ const CSS = `
 #${LIST_ID} .ctt-bar { height:4px; background:#333; border-radius:2px; margin:2px 0; }
 #${LIST_ID} .ctt-bar div { height:100%; background:#2ecc40; border-radius:2px; }
 #${LIST_ID} .ctt-det { color:#aaa; font-size:11px; }
+#${LIST_ID} .ctt-warn { color:#ffb020; font-size:11px; font-weight:600; }
+#${ROOT_ID} .ctt-rank.warn, #${LIST_ID} .ctt-rank.warn { background:#ffb020; color:#111; }
 `;
 
 function ensureStyle() {
@@ -94,6 +102,9 @@ function art(info: OverlayInfo, s: Suggestion): HTMLElement {
   return a;
 }
 
+/** The search ranks it high but strong players almost never play it: worth a second look. */
+const rare = (s: Suggestion) => s.win != null && s.prob < RARE;
+
 function details(s: Suggestion): string {
   const meeple = s.meepleKind ? `meeple en ${KIND_ES[s.meepleKind] ?? s.meepleKind}` : 'sin meeple';
   const parts = [meeple];
@@ -113,13 +124,16 @@ function tooltip(s: Suggestion): string {
     `Sugerencia ${s.rank}: ${meeple}\n` +
     `Probabilidad estimada de ganar el partido: ${Math.round(s.win * 100)}%` +
     (m != null ? `\nDiferencia final esperada: ${m > 0 ? '+' : ''}${m} puntos` : '') +
-    `\n(los jugadores fuertes la eligen el ${Math.round(s.prob * 100)}% de las veces)`
+    `\n(los jugadores fuertes la eligen el ${Math.round(s.prob * 100)}% de las veces)` +
+    (rare(s)
+      ? '\n⚠ La búsqueda la prefiere, pero los jugadores fuertes casi nunca la harían: puede ser un error de la red (suele pasar con granjeros). Mirala con cuidado.'
+      : '')
   );
 }
 
-function rank(n: number): HTMLElement {
+function rank(n: number, warn = false): HTMLElement {
   const r = document.createElement('div');
-  r.className = 'ctt-rank';
+  r.className = warn ? 'ctt-rank warn' : 'ctt-rank';
   r.textContent = String(n);
   return r;
 }
@@ -184,7 +198,7 @@ export function renderOverlay(suggestions: Suggestion[], info: OverlayInfo): boo
       c = { el, ranks };
       cells.set(key, c);
     }
-    c.ranks.appendChild(rank(s.rank));
+    c.ranks.appendChild(rank(s.rank, rare(s)));
   }
 
   // list
@@ -196,6 +210,14 @@ export function renderOverlay(suggestions: Suggestion[], info: OverlayInfo): boo
   head.innerHTML = `<span>Sugerencias</span><span>${searching ? 'pensando…' : 'ganar %'}</span>`;
   list.appendChild(head);
   draggable(list, head);
+  if (info.meeples) {
+    const mi = document.createElement('div');
+    mi.className = 'ctt-meeples';
+    mi.title = 'Meeples según lo que la extensión lee del tablero. Si no coincide con BGA, avisá: está leyendo mal el tablero.';
+    mi.innerHTML = `<span class="ctt-dot" style="background:#${info.color}"></span>`;
+    mi.append(`tuyos: ${info.meeples.free} libres, ${info.meeples.placed} en el tablero · rival: ${info.meeples.rivalFree} libres`);
+    list.appendChild(mi);
+  }
 
   let pinned: HTMLElement | null = null;
   for (const s of suggestions) {
@@ -209,7 +231,7 @@ export function renderOverlay(suggestions: Suggestion[], info: OverlayInfo): boo
     const row = document.createElement('div');
     row.className = 'ctt-row';
     row.title = tooltip(s);
-    row.appendChild(rank(s.rank));
+    row.appendChild(rank(s.rank, rare(s)));
     const tile = document.createElement('div');
     tile.className = 'ctt-tile';
     const mini = document.createElement('div');
@@ -224,8 +246,9 @@ export function renderOverlay(suggestions: Suggestion[], info: OverlayInfo): boo
     inf.innerHTML =
       `<div class="ctt-win">${win != null ? `${win}%` : '…'}</div>` +
       `<div class="ctt-bar"><div style="width:${win ?? 0}%"></div></div>` +
-      `<div class="ctt-det"></div>`;
-    (inf.lastElementChild as HTMLElement).textContent = details(s);
+      `<div class="ctt-det"></div>` +
+      (rare(s) ? `<div class="ctt-warn">⚠ los fuertes casi nunca la harían</div>` : '');
+    (inf.querySelector('.ctt-det') as HTMLElement).textContent = details(s);
     row.appendChild(inf);
 
     const show = (on: boolean) => {

@@ -29,7 +29,9 @@ let lastKey = '';
 let busy = false;
 let pending: BgaView | null = null;
 let lastView: BgaView | null = null;
-let shown: { key: string; suggestions: Suggestion[]; view: BgaView } | null = null;
+/** meeples as the coach read them from the board: ours free / on the board, the rival's free */
+type MeepleInfo = { free: number; placed: number; rivalFree: number };
+let shown: { key: string; suggestions: Suggestion[]; view: BgaView; meeples: MeepleInfo } | null = null;
 
 /** What identifies a decision: the board, the meeples, whose turn and the tile in hand. */
 function decisionKey(v: BgaView) {
@@ -77,6 +79,14 @@ async function think(view: BgaView) {
     return;
   }
   const g = built.game;
+  const mySeat = built.seats.indexOf(view.active);
+  const supply = new Map(built.snapshot.supply);
+  const meeples: MeepleInfo = {
+    free: supply.get(mySeat) ?? 0,
+    placed: built.snapshot.meeples.filter((m) => m.player === mySeat).length,
+    rivalFree: supply.get(1 - mySeat) ?? 0,
+  };
+  console.info('[coach] meeples leídos:', built.snapshot.meeples, 'libres:', built.snapshot.supply);
   const e = encode(g);
   if (!e.legalMoves.length) return;
   const res = await ask({
@@ -123,7 +133,7 @@ async function think(view: BgaView) {
 
   // step 1: the policy alone, at once
   const policy = [...groups.values()].sort((a, b) => b.p - a.p).slice(0, TOP);
-  shown = { key, suggestions: policy.map((c, r) => toSuggestion(e.legalMoves[c.k], r, c.p / sum)), view };
+  shown = { key, suggestions: policy.map((c, r) => toSuggestion(e.legalMoves[c.k], r, c.p / sum)), view, meeples };
   draw();
   console.info(`[coach] política en ${res.ms} ms; valor ${res.value?.toFixed(2)}`);
 
@@ -159,6 +169,7 @@ async function think(view: BgaView) {
     key,
     suggestions: ranked.map((t, r) => toSuggestion(t.m, r, t.p, { win: (1 + t.w / t.n) / 2, margin: t.d / t.n })),
     view,
+    meeples,
   };
   draw();
   console.info(`[coach] búsqueda: ${sr.simulations} simulaciones en ${sr.ms} ms (${sr.detail})`);
@@ -168,7 +179,7 @@ function draw() {
   if (!shown || !coachEnabled()) return;
   const v = shown.view;
   const color = Object.entries(v.colors).find(([, id]) => id === v.active)?.[0] ?? 'ffffff';
-  renderOverlay(shown.suggestions, { tileSize: v.tileSize, artStyle: v.handArtStyle ?? '', spots: v.handSpots, color });
+  renderOverlay(shown.suggestions, { tileSize: v.tileSize, artStyle: v.handArtStyle ?? '', spots: v.handSpots, color, meeples: shown.meeples });
 }
 
 let toggleShown = false;
