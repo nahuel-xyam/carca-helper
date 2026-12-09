@@ -24,7 +24,7 @@ import { coachEnabled, setCoachEnabled } from './access';
 import { setCoachStatus, showCoachToggle } from '../panel/panel';
 
 const TOP = 5;
-const BUDGET_MS = 5000; // search time per decision
+const BUDGET_MS = 10000; // search time per decision (the 10x160 network evaluates ~12 positions/s on CPU wasm)
 let lastKey = '';
 let busy = false;
 let pending: BgaView | null = null;
