@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "BGA Tile Assistant",
-  "version": "0.5.3",
+  "version": "0.5.4",
   "description": "Displays remaining tile counts and draw probabilities, and suggests the best placements for your tile, on boardgamearena.com.",
   "icons": {
     "16": "icons/icon16.png",
