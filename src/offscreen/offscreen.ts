@@ -23,6 +23,8 @@ const SCALE = Float32Array.from(CHANNELS.map((c) => c.scale));
 let session: Promise<ort.InferenceSession> | null = null;
 /** Which backend runs the network: the GPU (WebGPU) if the browser offers one, else the CPU. */
 let backend = 'wasm';
+/** Set when a GPU call hung: from then on (until Chrome or the extension restarts) the CPU runs the network. */
+let gpuFailed = false;
 
 async function hasGpu() {
   try {
@@ -35,7 +37,7 @@ async function hasGpu() {
 
 function getSession() {
   session ??= (async () => {
-    backend = (await hasGpu()) ? 'webgpu' : 'wasm';
+    backend = !gpuFailed && (await hasGpu()) ? 'webgpu' : 'wasm';
     return ort.InferenceSession.create(chrome.runtime.getURL('coach/model.onnx'), {
       executionProviders: backend === 'webgpu' ? ['webgpu', 'wasm'] : ['wasm'],
       graphOptimizationLevel: 'all',
@@ -45,6 +47,45 @@ function getSession() {
     throw e;
   });
   return session;
+}
+
+/**
+ * One network call at a time. Every tab shares this document, and two calls on the
+ * same WebGPU session at once can hang both (two tables asking together), so calls
+ * from different searches wait their turn instead.
+ */
+let queue: Promise<unknown> = Promise.resolve();
+function exclusive<T>(f: () => Promise<T>): Promise<T> {
+  const r = queue.then(f, f);
+  queue = r.catch(() => undefined);
+  return r;
+}
+
+/**
+ * A network call that takes this long has hung (WebGPU sometimes never answers,
+ * e.g. after the GPU process crashed): it is abandoned so the calls queued behind it
+ * go on, the session is dropped and the network moves to the CPU.
+ */
+const RUN_TIMEOUT_MS = 20000;
+function guarded<T>(p: Promise<T>): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      console.warn(`[coach] la red (${backend}) no respondió en ${RUN_TIMEOUT_MS / 1000} s: paso al procesador`);
+      if (backend === 'webgpu') gpuFailed = true;
+      session = null;
+      reject(new Error(`la red (${backend}) se colgó`));
+    }, RUN_TIMEOUT_MS);
+    p.then(
+      (v) => {
+        clearTimeout(timer);
+        resolve(v);
+      },
+      (e) => {
+        clearTimeout(timer);
+        reject(e);
+      },
+    );
+  });
 }
 
 /** Runs positions through the network in one batch. */
@@ -65,10 +106,14 @@ async function run(positions: EncodedPosition[]) {
     }
     globals.set(Array.from(p.globals), b * G);
   });
-  const out = await s.run({
-    planes: new ort.Tensor('float32', planes, [n, C, S, S]),
-    globals: new ort.Tensor('float32', globals, [n, G]),
-  });
+  const out = await exclusive(() =>
+    guarded(
+      s.run({
+        planes: new ort.Tensor('float32', planes, [n, C, S, S]),
+        globals: new ort.Tensor('float32', globals, [n, G]),
+      }),
+    ),
+  );
   return {
     logits: out.logits.data as Float32Array,
     policySize: (out.logits.data as Float32Array).length / n,
@@ -117,7 +162,7 @@ async function searchFrom(req: SearchRequest): Promise<SearchResponse> {
     moves: r.moves,
     simulations: r.simulations,
     ms: r.ms,
-    detail: `red ${Math.round(netMs)} ms en ${calls} llamadas, ${backend}, hilos ${ort.env.wasm.numThreads}, aislado ${self.crossOriginIsolated}`,
+    detail: `red ${Math.round(netMs)} ms en ${calls} llamadas, ${backend}, hilos ${ort.env.wasm.numThreads}, aislado ${self.crossOriginIsolated}${gpuFailed ? ', la GPU se colgó antes' : ''}`,
   };
 }
 
