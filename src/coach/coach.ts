@@ -58,17 +58,37 @@ function outcomeKey(letter: string, m: AiMove): string {
   return `${m.x},${m.y}|${rotatedEdges(def, m.rot).join('')}|${meeple}`;
 }
 
-function ask<Q extends EvalRequest | SearchRequest, R = Q extends EvalRequest ? EvalResponse : SearchResponse>(req: Q): Promise<R> {
+/**
+ * Asks the engine. Never waits forever: an answer that doesn't come within
+ * `timeoutMs` counts as a failure, so the coach retries instead of staying busy.
+ */
+function ask<Q extends EvalRequest | SearchRequest, R = Q extends EvalRequest ? EvalResponse : SearchResponse>(req: Q, timeoutMs: number): Promise<R> {
   return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve({ ok: false, error: 'el motor no respondió a tiempo' } as R), timeoutMs);
+    const done = (r: R) => {
+      clearTimeout(timer);
+      resolve(r);
+    };
     try {
       chrome.runtime.sendMessage(req, (res?: R) => {
-        if (chrome.runtime.lastError || !res) resolve({ ok: false, error: chrome.runtime.lastError?.message ?? 'sin respuesta' } as R);
-        else resolve(res as R);
+        if (chrome.runtime.lastError || !res) done({ ok: false, error: chrome.runtime.lastError?.message ?? 'sin respuesta' } as R);
+        else done(res as R);
       });
     } catch (e) {
-      resolve({ ok: false, error: String(e) } as R);
+      done({ ok: false, error: String(e) } as R);
     }
   });
+}
+
+const RETRY_MS = 5000;
+let retryTimer: ReturnType<typeof setTimeout> | undefined;
+/** After a failure: forget the decision and try it again in a few seconds. */
+function retryLater() {
+  lastKey = '';
+  clearTimeout(retryTimer);
+  retryTimer = setTimeout(() => {
+    if (lastView) void onView(lastView);
+  }, RETRY_MS);
 }
 
 async function think(view: BgaView) {
@@ -89,17 +109,21 @@ async function think(view: BgaView) {
   console.info('[coach] meeples leídos:', built.snapshot.meeples, 'libres:', built.snapshot.supply);
   const e = encode(g);
   if (!e.legalMoves.length) return;
-  const res = await ask({
-    type: 'CTT_COACH_EVAL',
-    cells: Array.from(e.cells),
-    nCells: e.nCells,
-    globals: Array.from(e.globals),
-    legal: Array.from(e.legal),
-  });
+  const res = await ask(
+    {
+      type: 'CTT_COACH_EVAL',
+      cells: Array.from(e.cells),
+      nCells: e.nCells,
+      globals: Array.from(e.globals),
+      legal: Array.from(e.legal),
+    },
+    // another table's search may hold the engine: it runs one network call at a time
+    BUDGET_MS + 30000,
+  );
   if (!res.ok || !res.logits) {
     console.warn('[coach] evaluación falló:', res.error);
     setCoachStatus(`no disponible: ${res.error ?? 'error del motor'}`);
-    lastKey = '';
+    retryLater();
     return;
   }
   setCoachStatus('');
@@ -138,9 +162,10 @@ async function think(view: BgaView) {
   console.info(`[coach] política en ${res.ms} ms; valor ${res.value?.toFixed(2)}`);
 
   // step 2: tree search; equivalent moves pool their visits
-  const sr = await ask({ type: 'CTT_COACH_SEARCH', snapshot: built.snapshot, budgetMs: BUDGET_MS });
+  const sr = await ask({ type: 'CTT_COACH_SEARCH', snapshot: built.snapshot, budgetMs: BUDGET_MS }, 2 * BUDGET_MS + 30000);
   if (!sr.ok || !sr.moves) {
     console.warn('[coach] búsqueda falló:', sr.error);
+    if (lastKey === key) retryLater(); // the policy boxes stay meanwhile
     return;
   }
   if (lastKey !== key) return; // the table moved on meanwhile
@@ -212,6 +237,9 @@ async function onView(view: BgaView) {
     if (shown && !document.getElementById('ctt-coach')) draw();
     return;
   }
+  // a table in a background tab waits: the engine (one for every tab) goes to the
+  // table on screen, and this one thinks when its tab is shown (visibilitychange)
+  if (document.hidden) return;
   if (busy) {
     pending = view;
     return;
@@ -232,5 +260,8 @@ export function initCoach() {
   window.addEventListener('message', (ev: MessageEvent) => {
     if (ev.source !== window || ev.data?.source !== 'CTT_' || ev.data?.type !== 'COACH_VIEW') return;
     void onView(ev.data.view as BgaView);
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && lastView) void onView(lastView);
   });
 }
