@@ -1,6 +1,8 @@
 import { Deck, type DeckStats, type PlayerInfo } from '../engine/deck';
-import { createPanel, renderTiles, setRescanHandler } from '../panel/panel';
+import { createPanel, renderTiles, setRescanHandler, setScoresIfEndedNow } from '../panel/panel';
 import { initCoach } from '../coach/coach';
+import { scoresIfEndedNow } from '../coach/snapshot';
+import type { BgaView } from '../coach/bga-view';
 
 // This content script only runs in the Carcassonne game iframe
 // (manifest matches *://*.boardgamearena.com/*/carcassonne*).
@@ -50,6 +52,10 @@ function init(): void {
       const deckSize: number = typeof ev.data.deckSize === 'number' ? ev.data.deckSize : 0;
       deck.updateScores(players, deckSize);
       renderTiles(deck.stats());
+    } else if (ev.data.type === 'BOARD_VIEW') {
+      // the board changed: score it as if the game ended now
+      const view = ev.data.view as BgaView;
+      setScoresIfEndedNow(view.scores, scoresIfEndedNow(view));
     }
   });
 }
