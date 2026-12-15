@@ -7,7 +7,9 @@
  *  - a floating list on the left: one row per suggestion with the tile in the
  *    suggested rotation and the meeple, the chance of winning and the details.
  *    Hovering (or tapping) a row shows the tile ghosted in its cell.
- * The list can be dragged by its header; its place is remembered.
+ * The list can be dragged by its header; its place is remembered. A square button at
+ * the top left (like the tile tracker's, which sits at the bottom left) hides and
+ * shows it, for small screens; that choice is remembered too. The board outlines stay.
  */
 
 export interface Suggestion {
@@ -34,8 +36,13 @@ export interface OverlayInfo {
 const ROOT_ID = 'ctt-coach';
 const LIST_ID = 'ctt-coach-list';
 const STYLE_ID = 'ctt-coach-style';
+const FAB_ID = 'ctt-coach-fab';
 const POS_KEY = 'ctt_coach_list_pos';
-const MINI = 44; // tile preview size in the list, px
+const MIN_KEY = 'ctt_coach_list_min';
+/** narrow screens (phones): a narrower list with smaller tiles */
+const NARROW = 499;
+const narrow = () => innerWidth <= NARROW;
+const miniSize = () => (narrow() ? 30 : 44); // tile preview size in the list, px
 /** below this share of the network's intuition, a search pick is flagged as unusual */
 const RARE = 0.02;
 const KIND_ES: Record<string, string> = { city: 'ciudad', road: 'camino', field: 'campo', cloister: 'monasterio' };
@@ -53,7 +60,12 @@ const CSS = `
   border:2px solid #fff; box-shadow:0 0 4px #000; box-sizing:border-box; }
 #${ROOT_ID} .ctt-art, #${LIST_ID} .ctt-art { position:absolute; inset:0; }
 
-#${LIST_ID} { position:fixed; left:12px; top:110px; z-index:2147483646; width:210px; background:#1e1e24; color:#eee;
+#${FAB_ID} { position:fixed; left:16px; top:88px; z-index:2147483646; width:40px; height:40px; border-radius:8px; padding:0;
+  background:#4a3728; color:#f5e6d0; border:2px solid #c8a97e; cursor:pointer; display:flex; align-items:center;
+  justify-content:center; font-size:20px; box-shadow:0 2px 10px rgba(0,0,0,.45); transition:background .15s, transform .1s; }
+#${FAB_ID}:hover { background:#6b4f3a; transform:scale(1.05); }
+#${LIST_ID}.ctt-min { display:none; }
+#${LIST_ID} { position:fixed; left:12px; top:136px; z-index:2147483646; width:210px; background:#1e1e24; color:#eee;
   border:1px solid #444; border-radius:8px; box-shadow:0 4px 18px rgba(0,0,0,.5); font:12px/1.3 system-ui,sans-serif;
   user-select:none; overflow:hidden; }
 #${LIST_ID} .ctt-lhead { background:#4a3728; color:#f5e6d0; padding:4px 8px; font-weight:700; cursor:move; touch-action:none;
@@ -63,7 +75,7 @@ const CSS = `
 #${LIST_ID} .ctt-dot { width:9px; height:9px; border-radius:50%; border:1px solid #fff; flex:none; }
 #${LIST_ID} .ctt-row { display:flex; align-items:center; gap:7px; padding:4px 6px; cursor:pointer; border-top:1px solid #333; }
 #${LIST_ID} .ctt-row:hover, #${LIST_ID} .ctt-row.hot { background:#34343d; }
-#${LIST_ID} .ctt-tile { position:relative; flex:none; width:${MINI}px; height:${MINI}px; border-radius:3px; overflow:hidden; }
+#${LIST_ID} .ctt-tile { position:relative; flex:none; width:44px; height:44px; border-radius:3px; overflow:hidden; }
 #${LIST_ID} .ctt-mini { position:absolute; left:0; top:0; transform-origin:0 0; }
 #${LIST_ID} .ctt-info { flex:1; min-width:0; }
 #${LIST_ID} .ctt-win { font-size:15px; font-weight:700; color:#7ee08a; }
@@ -72,6 +84,16 @@ const CSS = `
 #${LIST_ID} .ctt-det { color:#aaa; font-size:11px; }
 #${LIST_ID} .ctt-warn { color:#ffb020; font-size:11px; font-weight:600; }
 #${ROOT_ID} .ctt-rank.warn, #${LIST_ID} .ctt-rank.warn { background:#ffb020; color:#111; }
+@media (max-width: ${NARROW}px) {
+  #${LIST_ID} { width:160px; font-size:11px; }
+  #${LIST_ID} .ctt-lhead { padding:3px 6px; }
+  #${LIST_ID} .ctt-meeples { font-size:10px; padding:2px 6px; }
+  #${LIST_ID} .ctt-row { gap:5px; padding:3px 4px; }
+  #${LIST_ID} .ctt-tile { width:30px; height:30px; }
+  #${LIST_ID} .ctt-win { font-size:13px; }
+  #${LIST_ID} .ctt-det, #${LIST_ID} .ctt-warn { font-size:10px; }
+  #${FAB_ID} { width:36px; height:36px; font-size:18px; }
+}
 `;
 
 function ensureStyle() {
@@ -171,6 +193,25 @@ function draggable(list: HTMLElement, handle: HTMLElement) {
 export function clearOverlay() {
   document.getElementById(ROOT_ID)?.remove();
   document.getElementById(LIST_ID)?.remove();
+  document.getElementById(FAB_ID)?.remove();
+}
+
+/** The button that hides and shows the list (the choice is kept in localStorage). */
+function minimizeButton(list: HTMLElement): HTMLElement {
+  const fab = document.createElement('button');
+  fab.id = FAB_ID;
+  fab.textContent = '💡';
+  const set = (min: boolean) => {
+    list.classList.toggle('ctt-min', min);
+    fab.title = min ? 'Mostrar las sugerencias' : 'Ocultar las sugerencias';
+  };
+  set(localStorage.getItem(MIN_KEY) === '1');
+  fab.addEventListener('click', () => {
+    const min = !list.classList.contains('ctt-min');
+    localStorage.setItem(MIN_KEY, min ? '1' : '0');
+    set(min);
+  });
+  return fab;
 }
 
 export function renderOverlay(suggestions: Suggestion[], info: OverlayInfo): boolean {
@@ -236,7 +277,7 @@ export function renderOverlay(suggestions: Suggestion[], info: OverlayInfo): boo
     tile.className = 'ctt-tile';
     const mini = document.createElement('div');
     mini.className = 'ctt-mini';
-    Object.assign(mini.style, { width: `${T}px`, height: `${T}px`, transform: `scale(${MINI / T})` });
+    Object.assign(mini.style, { width: `${T}px`, height: `${T}px`, transform: `scale(${miniSize() / T})` });
     mini.appendChild(art(info, s));
     tile.appendChild(mini);
     row.appendChild(tile);
@@ -271,5 +312,6 @@ export function renderOverlay(suggestions: Suggestion[], info: OverlayInfo): boo
 
   surface.appendChild(root);
   document.body.appendChild(list);
+  document.body.appendChild(minimizeButton(list));
   return true;
 }

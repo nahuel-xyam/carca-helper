@@ -35,13 +35,47 @@ async function hasGpu() {
   }
 }
 
+/**
+ * Batch sizes the GPU sees. WebGPU prepares (compiles) the network once per input
+ * shape, and that can take many seconds, much more on Linux (Vulkan) than on Windows
+ * (Direct3D 12); a search sends batches of any size up to SEARCH_BATCH, so on the GPU
+ * every batch is padded to one of these, all prepared once when the network loads.
+ * On the CPU there is nothing to prepare and padding would only waste work.
+ */
+const GPU_BATCHES = [1, 32];
+const SEARCH_BATCH = 32;
+/** Time allowed to prepare the network on the GPU (first use of each batch size). */
+const WARMUP_TIMEOUT_MS = 180000;
+
+function feeds(planes: Float32Array, globals: Float32Array, n: number) {
+  return {
+    planes: new ort.Tensor('float32', planes, [n, C, S, S]),
+    globals: new ort.Tensor('float32', globals, [n, G]),
+  };
+}
+
 function getSession() {
   session ??= (async () => {
     backend = !gpuFailed && (await hasGpu()) ? 'webgpu' : 'wasm';
-    return ort.InferenceSession.create(chrome.runtime.getURL('coach/model.onnx'), {
-      executionProviders: backend === 'webgpu' ? ['webgpu', 'wasm'] : ['wasm'],
-      graphOptimizationLevel: 'all',
-    });
+    const create = () =>
+      ort.InferenceSession.create(chrome.runtime.getURL('coach/model.onnx'), {
+        executionProviders: backend === 'webgpu' ? ['webgpu', 'wasm'] : ['wasm'],
+        graphOptimizationLevel: 'all',
+      });
+    if (backend !== 'webgpu') return create();
+    try {
+      const s = await create();
+      const t0 = performance.now();
+      for (const n of GPU_BATCHES)
+        await withTimeout(s.run(feeds(new Float32Array(n * C * S * S), new Float32Array(n * G), n)), WARMUP_TIMEOUT_MS);
+      console.info(`[coach] red lista en la GPU en ${Math.round(performance.now() - t0)} ms`);
+      return s;
+    } catch (e) {
+      console.warn('[coach] la GPU no pudo preparar la red, uso el procesador:', e);
+      gpuFailed = true;
+      backend = 'wasm';
+      return create();
+    }
   })().catch((e) => {
     session = null;
     throw e;
@@ -68,13 +102,20 @@ function exclusive<T>(f: () => Promise<T>): Promise<T> {
  */
 const RUN_TIMEOUT_MS = 20000;
 function guarded<T>(p: Promise<T>): Promise<T> {
+  return withTimeout(p, RUN_TIMEOUT_MS, () => {
+    console.warn(`[coach] la red (${backend}) no respondió en ${RUN_TIMEOUT_MS / 1000} s: paso al procesador`);
+    if (backend === 'webgpu') gpuFailed = true;
+    session = null;
+  });
+}
+
+/** `p`, or a rejection (after calling `onTimeout`) if it takes longer than `ms`. */
+function withTimeout<T>(p: Promise<T>, ms: number, onTimeout?: () => void): Promise<T> {
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
-      console.warn(`[coach] la red (${backend}) no respondió en ${RUN_TIMEOUT_MS / 1000} s: paso al procesador`);
-      if (backend === 'webgpu') gpuFailed = true;
-      session = null;
-      reject(new Error(`la red (${backend}) se colgó`));
-    }, RUN_TIMEOUT_MS);
+      onTimeout?.();
+      reject(new Error(`la red (${backend}) no respondió en ${ms / 1000} s`));
+    }, ms);
     p.then(
       (v) => {
         clearTimeout(timer);
@@ -91,7 +132,8 @@ function guarded<T>(p: Promise<T>): Promise<T> {
 /** Runs positions through the network in one batch. */
 async function run(positions: EncodedPosition[]) {
   const s = await getSession();
-  const n = positions.length;
+  // on the GPU, pad to a prepared batch size (the extra rows are zeros, their outputs ignored)
+  const n = backend === 'webgpu' ? (GPU_BATCHES.find((b) => b >= positions.length) ?? positions.length) : positions.length;
   const planes = new Float32Array(n * C * S * S);
   const globals = new Float32Array(n * G);
   positions.forEach((p, b) => {
@@ -107,12 +149,7 @@ async function run(positions: EncodedPosition[]) {
     globals.set(Array.from(p.globals), b * G);
   });
   const out = await exclusive(() =>
-    guarded(
-      s.run({
-        planes: new ort.Tensor('float32', planes, [n, C, S, S]),
-        globals: new ort.Tensor('float32', globals, [n, G]),
-      }),
-    ),
+    guarded(s.run(feeds(planes, globals, n))),
   );
   return {
     logits: out.logits.data as Float32Array,
@@ -156,7 +193,7 @@ async function searchFrom(req: SearchRequest): Promise<SearchResponse> {
     calls++;
     return out;
   };
-  const r = await search(timed, Game.fromSnapshot(req.snapshot), { budgetMs: req.budgetMs, batch: backend === 'webgpu' ? 32 : 16 });
+  const r = await search(timed, Game.fromSnapshot(req.snapshot), { budgetMs: req.budgetMs, batch: backend === 'webgpu' ? SEARCH_BATCH : 16 });
   return {
     ok: true,
     moves: r.moves,
@@ -165,6 +202,9 @@ async function searchFrom(req: SearchRequest): Promise<SearchResponse> {
     detail: `red ${Math.round(netMs)} ms en ${calls} llamadas, ${backend}, hilos ${ort.env.wasm.numThreads}, aislado ${self.crossOriginIsolated}${gpuFailed ? ', la GPU se colgó antes' : ''}`,
   };
 }
+
+// load the network (and prepare it on the GPU) as soon as the document opens, not on the first turn
+void getSession().catch((e) => console.warn('[coach] no pude cargar la red:', e));
 
 chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
   if (msg?.type !== 'CTT_COACH_RUN') return false;
