@@ -142,18 +142,20 @@ window.addEventListener('message', (ev: MessageEvent) => {
 
 tryInit();
 
-// Coach: post the live table whenever it changes (cheap DOM read, every 700 ms)
+// The live table, posted whenever it changes (cheap DOM read, every 700 ms): for the
+// tracker's "if the game ended now" scores (everyone) and for the coach
 let lastView = '';
 setInterval(() => {
   try {
-    // alpha: only the allowed accounts get the coach (others: no work at all)
     const gu = (window as AnyObj)['gameui'];
-    if (!gu || !coachAllowed(gu.gamedatas?.players?.[gu.player_id]?.name)) return;
+    if (!gu) return;
     const view = readBgaView();
     if (!view) return;
     const json = JSON.stringify(view);
     if (json === lastView) return;
     lastView = json;
-    window.postMessage({ source: SOURCE, type: 'COACH_VIEW', view }, '*');
+    window.postMessage({ source: SOURCE, type: 'BOARD_VIEW', view }, '*');
+    // alpha: only the allowed accounts get the coach
+    if (coachAllowed(gu.gamedatas?.players?.[gu.player_id]?.name)) window.postMessage({ source: SOURCE, type: 'COACH_VIEW', view }, '*');
   } catch { /* ignore */ }
 }, 700);

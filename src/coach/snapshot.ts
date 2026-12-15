@@ -27,9 +27,10 @@ export const toRot = (letter: string, ori: number) => ((((ori + (K0[letter] ?? 0
 /** Inverse of toRot: engine rotation -> BGA ori (1..4). */
 export const toOri = (letter: string, rot: number) => ((((rot - (K0[letter] ?? 0)) % 4) + 4) % 4) || 4;
 
-export function buildGame(view: BgaView, handType: string): Built | { error: string } {
-  const handLetter = TILE_MAP[handType];
-  if (!handLetter) return { error: `ficha en mano desconocida (${handType})` };
+/** The position on BGA's board, with the tile in hand (`handType`) or, with null, just the board. */
+export function buildGame(view: BgaView, handType: string | null): Built | { error: string } {
+  const handLetter = handType == null ? null : TILE_MAP[handType];
+  if (handType != null && !handLetter) return { error: `ficha en mano desconocida (${handType})` };
 
   const placed: PlacedTile[] = [];
   const byId = new Map<number, PlacedTile>();
@@ -65,7 +66,7 @@ export function buildGame(view: BgaView, handType: string): Built | { error: str
 
   const deck = new Map(TILES.map((t) => [t.id, t.count]));
   for (const p of placed) deck.set(p.defId, (deck.get(p.defId) ?? 0) - 1);
-  deck.set(handLetter, (deck.get(handLetter) ?? 0) - 1);
+  if (handLetter) deck.set(handLetter, (deck.get(handLetter) ?? 0) - 1);
   for (const [id, n] of deck) if (n < 0) return { error: `más fichas ${id} de las que existen` };
 
   const last = view.lastTile != null ? byId.get(view.lastTile) : undefined;
@@ -78,11 +79,26 @@ export function buildGame(view: BgaView, handType: string): Built | { error: str
     supply: seats.map((_, i) => [i, MEEPLES_PER_PLAYER - meeples.filter((m) => m.player === i).length]),
     deck: [...deck.entries()],
     scores: seats.map((id, i) => [i, view.scores[id] ?? 0]),
-    currentTile: { defId: handLetter, rot: 0 },
+    currentTile: handLetter ? { defId: handLetter, rot: 0 } : null,
     lastPlaced: last ? { x: last.x, y: last.y } : null,
     tentative: null,
     pendingMeeple: null,
     discarded: [],
   };
   return { game: Game.fromSnapshot(snap), seats, snapshot: snap };
+}
+
+/**
+ * Each player's score if the game ended now: BGA's points so far plus what the
+ * incomplete cities, roads and cloisters and the farms would score at the end (shared
+ * features go to the player(s) with most meeples). BGA player id -> points; null when
+ * the board can't be read (not a 2-player base game, or a tile mid-animation).
+ */
+export function scoresIfEndedNow(view: BgaView): Record<string, number> | null {
+  if (!view.supported) return null;
+  const built = buildGame(view, null);
+  if ('error' in built) return null;
+  const out: Record<string, number> = {};
+  built.seats.forEach((id, seat) => (out[id] = built.game.finalScore(seat)));
+  return out;
 }
