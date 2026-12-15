@@ -199,18 +199,7 @@ export function renderTiles({ tiles: stats, opponentDrawsNext, players }: DeckSt
   const totalAll = stats.reduce((s, t) => s + t.total, 0);
   totalEl.textContent = `${totalInDeck} / ${totalAll} in deck`;
 
-  // Render player scores
-  const scoresRow = document.getElementById('ctt-scores');
-  if (scoresRow && players.length > 0) {
-    scoresRow.innerHTML = players
-      .map((p) => {
-        const dot = `<span class="ctt-score-dot" style="background:#${p.color.replace(/^#/,'')}"></span>`;
-        const active = p.isActive ? ' ctt-score--active' : '';
-        const partial = '';
-        return `<span class="ctt-score-player${active}">${dot}<span class="ctt-score-name">${p.name}</span><span class="ctt-score-val">${p.score}${partial}</span></span>`;
-      })
-      .join('<span class="ctt-score-sep">vs</span>');
-  }
+  renderScores(players);
 
 
 
@@ -275,4 +264,35 @@ export function renderTiles({ tiles: stats, opponentDrawsNext, players }: DeckSt
 
     gridEl.appendChild(cell);
   }
+}
+
+/** The players last drawn; BGA's live score counters and each one's score if the game
+ *  ended now (BGA id -> points), read from the board. */
+let lastPlayers: DeckStats['players'] = [];
+let live: Record<string, number> | null = null;
+let ifEndedNow: Record<string, number> | null = null;
+
+/** Scores row: BGA's points, and in brackets what each would have if the game ended now. */
+function renderScores(players: DeckStats['players']): void {
+  lastPlayers = players;
+  const scoresRow = document.getElementById('ctt-scores');
+  if (!scoresRow || players.length === 0) return;
+  scoresRow.innerHTML = players
+    .map((p) => {
+      const dot = `<span class="ctt-score-dot" style="background:#${p.color.replace(/^#/,'')}"></span>`;
+      const active = p.isActive ? ' ctt-score--active' : '';
+      const score = live?.[p.id] ?? p.score;
+      const end = ifEndedNow?.[p.id];
+      const partial = end != null ? `<span class="ctt-score-partial" title="Si la partida terminara ahora: ciudades, caminos y monasterios incompletos y campos">(${end})</span>` : '';
+      return `<span class="ctt-score-player${active}">${dot}<span class="ctt-score-name">${p.name}</span><span class="ctt-score-val">${score}${partial}</span></span>`;
+    })
+    .join('<span class="ctt-score-sep">vs</span>');
+}
+
+/** New live scores and "if the game ended now" scores (null: unknown, hidden). */
+export function setScoresIfEndedNow(liveScores: Record<string, number>, endNow: Record<string, number> | null): void {
+  if (JSON.stringify([liveScores, endNow]) === JSON.stringify([live, ifEndedNow])) return;
+  live = liveScores;
+  ifEndedNow = endNow;
+  renderScores(lastPlayers);
 }
