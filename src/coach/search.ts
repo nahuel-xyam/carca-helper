@@ -99,7 +99,7 @@ export async function search(evaluate: BatchEvaluator, root: Game, opts: SearchO
   const t0 = performance.now();
   const cPuct = opts.cPuct ?? 1.5;
   const batch = opts.batch ?? 16;
-  const maxSims = opts.maxSimulations ?? 2000;
+  const maxSims = opts.maxSimulations ?? 3000;
   const rng = mulberry32(opts.seed ?? 1);
 
   const [ev] = await evaluate([root]);
