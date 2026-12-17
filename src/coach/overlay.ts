@@ -6,11 +6,14 @@
  *    the tile and BGA's own tooltips work as usual.
  *  - a floating list on the left: one row per suggestion with the tile in the
  *    suggested rotation and the meeple, the chance of winning and the details.
- *    Hovering (or tapping) a row shows the tile ghosted in its cell.
+ *    Hovering a row shows the tile ghosted in its cell; clicking (or tapping) it
+ *    keeps it shown and opens the move's card of concrete facts (facts.ts).
  * The list can be dragged by its header; its place is remembered. A square button at
  * the top left (like the tile tracker's, which sits at the bottom left) hides and
  * shows it, for small screens; that choice is remembered too. The board outlines stay.
  */
+
+import type { MoveCard } from './facts';
 
 export interface Suggestion {
   rank: number; // 1..5
@@ -22,6 +25,7 @@ export interface Suggestion {
   prob: number; // 0..1 share of the network's preference
   win?: number; // 0..1 estimated chance of winning after this move (lookahead)
   margin?: number; // expected final score difference for us (points)
+  card?: MoveCard; // the move's concrete facts, shown when the row is clicked
 }
 
 export interface OverlayInfo {
@@ -45,6 +49,9 @@ const narrow = () => innerWidth <= NARROW;
 const miniSize = () => (narrow() ? 30 : 44); // tile preview size in the list, px
 /** below this share of the network's intuition, a search pick is flagged as unusual */
 const RARE = 0.02;
+/** the suggestion whose card is open, kept across rebuilds of the list (same decision) */
+let openKey: string | null = null;
+const moveId = (s: Suggestion) => `${s.x},${s.y},${s.ori},${s.meeplePos}`;
 const KIND_ES: Record<string, string> = { city: 'ciudad', road: 'camino', field: 'campo', cloister: 'monasterio' };
 
 const CSS = `
@@ -83,6 +90,18 @@ const CSS = `
 #${LIST_ID} .ctt-bar div { height:100%; background:#2ecc40; border-radius:2px; }
 #${LIST_ID} .ctt-det { color:#aaa; font-size:11px; }
 #${LIST_ID} .ctt-warn { color:#ffb020; font-size:11px; font-weight:600; }
+#${LIST_ID} .ctt-card { display:none; padding:5px 8px 7px; background:#26262e; border-top:1px solid #333; font-size:11px; line-height:1.35; }
+#${LIST_ID} .ctt-card.open { display:block; }
+#${LIST_ID} .ctt-card .ctt-nums { color:#ddd; margin-bottom:3px; }
+#${LIST_ID} .ctt-card .ctt-nums b { color:#fff; }
+#${LIST_ID} .ctt-card .ctt-up { color:#7ee08a; }
+#${LIST_ID} .ctt-card .ctt-down { color:#ff7a6b; }
+#${LIST_ID} .ctt-card .ctt-fact { display:flex; gap:4px; margin-top:2px; }
+#${LIST_ID} .ctt-card .ctt-fact span:first-child { flex:none; width:12px; text-align:center; font-weight:700; }
+#${LIST_ID} .ctt-card .good span:first-child { color:#7ee08a; }
+#${LIST_ID} .ctt-card .bad span:first-child { color:#ff7a6b; }
+#${LIST_ID} .ctt-card .info span:first-child { color:#8fb8ff; }
+#${LIST_ID} .ctt-card .ctt-none { color:#999; font-style:italic; margin-top:2px; }
 #${ROOT_ID} .ctt-rank.warn, #${LIST_ID} .ctt-rank.warn { background:#ffb020; color:#111; }
 @media (max-width: ${NARROW}px) {
   #${LIST_ID} { width:160px; font-size:11px; }
@@ -91,7 +110,7 @@ const CSS = `
   #${LIST_ID} .ctt-row { gap:5px; padding:3px 4px; }
   #${LIST_ID} .ctt-tile { width:30px; height:30px; }
   #${LIST_ID} .ctt-win { font-size:13px; }
-  #${LIST_ID} .ctt-det, #${LIST_ID} .ctt-warn { font-size:10px; }
+  #${LIST_ID} .ctt-det, #${LIST_ID} .ctt-warn, #${LIST_ID} .ctt-card { font-size:10px; }
   #${FAB_ID} { width:36px; height:36px; font-size:18px; }
 }
 `;
@@ -153,6 +172,44 @@ function tooltip(s: Suggestion): string {
   );
 }
 
+const signed = (n: number) => (n > 0 ? `+${n}` : n < 0 ? `−${-n}` : '±0');
+/** A change of score, green when it favours us (`theirs`: a change of the rival's score). */
+const change = (n: number, theirs = false) => {
+  const good = theirs ? n < 0 : n > 0, bad = theirs ? n > 0 : n < 0;
+  return `<span class="${good ? 'ctt-up' : bad ? 'ctt-down' : ''}">${signed(n)}</span>`;
+};
+
+/** The facts card under a row (hidden until the row is clicked). */
+function factsCard(c: MoveCard): HTMLElement {
+  const el = document.createElement('div');
+  el.className = 'ctt-card';
+  const nums = document.createElement('div');
+  nums.className = 'ctt-nums';
+  const now = c.now.me || c.now.rival ? `Ahora: vos ${signed(c.now.me)} · rival ${signed(c.now.rival)}<br>` : '';
+  nums.innerHTML =
+    now +
+    `Si termina ya: vos <b>${c.end.me}</b> (${change(c.end.meDelta)}) · rival <b>${c.end.rival}</b> (${change(c.end.rivalDelta, true)})`;
+  el.appendChild(nums);
+  const MARK = { good: '✓', bad: '✗', info: '•' } as const;
+  for (const f of c.facts) {
+    const row = document.createElement('div');
+    row.className = `ctt-fact ${f.tone}`;
+    const mark = document.createElement('span');
+    mark.textContent = MARK[f.tone];
+    const text = document.createElement('span');
+    text.textContent = f.text;
+    row.append(mark, text);
+    el.appendChild(row);
+  }
+  if (!c.facts.length) {
+    const none = document.createElement('div');
+    none.className = 'ctt-none';
+    none.textContent = 'Sin cierres, uniones ni bloqueos: es una jugada de posición.';
+    el.appendChild(none);
+  }
+  return el;
+}
+
 function rank(n: number, warn = false): HTMLElement {
   const r = document.createElement('div');
   r.className = warn ? 'ctt-rank warn' : 'ctt-rank';
@@ -190,7 +247,13 @@ function draggable(list: HTMLElement, handle: HTMLElement) {
   });
 }
 
+/** Removes the boxes, the list and its button (a new decision: no card stays open). */
 export function clearOverlay() {
+  openKey = null;
+  removeOverlay();
+}
+
+function removeOverlay() {
   document.getElementById(ROOT_ID)?.remove();
   document.getElementById(LIST_ID)?.remove();
   document.getElementById(FAB_ID)?.remove();
@@ -219,7 +282,7 @@ export function renderOverlay(suggestions: Suggestion[], info: OverlayInfo): boo
   if (!surface) return false;
   ensureStyle();
   // keep the list's scroll/hover state simple: rebuild both parts
-  clearOverlay();
+  removeOverlay();
   const root = document.createElement('div');
   root.id = ROOT_ID;
   const T = info.tileSize;
@@ -297,16 +360,29 @@ export function renderOverlay(suggestions: Suggestion[], info: OverlayInfo): boo
       cell.classList.toggle('hot', on);
       row.classList.toggle('hot', on);
     };
+    const cardEl = s.card ? factsCard(s.card) : null;
     row.addEventListener('mouseenter', () => pinned !== row && show(true));
     row.addEventListener('mouseleave', () => pinned !== row && show(false));
-    // tap (phone) or click: keep the ghost shown until tapped again
+    // tap (phone) or click: keep the ghost shown and open the facts card until tapped again
     row.addEventListener('click', () => {
       if (pinned && pinned !== row) pinned.dispatchEvent(new Event('ctt-unpin'));
       pinned = pinned === row ? null : row;
       show(pinned === row);
+      cardEl?.classList.toggle('open', pinned === row);
+      openKey = pinned === row ? moveId(s) : null;
     });
-    row.addEventListener('ctt-unpin', () => show(false));
+    row.addEventListener('ctt-unpin', () => {
+      show(false);
+      cardEl?.classList.remove('open');
+    });
     list.appendChild(row);
+    if (cardEl) list.appendChild(cardEl);
+    // the list is rebuilt when the search finishes: keep the open card open
+    if (openKey === moveId(s) && cardEl) {
+      pinned = row;
+      show(true);
+      cardEl.classList.add('open');
+    }
   }
   for (const c of cells.values()) root.appendChild(c.el);
 
