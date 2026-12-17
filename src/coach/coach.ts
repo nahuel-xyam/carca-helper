@@ -19,7 +19,6 @@ import { TILE_BY_ID } from './engine/tiles';
 import { rotatedEdges, rotatedSegments } from './engine/geometry';
 import type { AiMove } from './ai/move';
 import { clearOverlay, renderOverlay, type Suggestion } from './overlay';
-import { explainMove, type MoveCard } from './facts';
 import type { EvalRequest, EvalResponse, SearchRequest, SearchResponse } from './protocol';
 import { coachEnabled, setCoachEnabled } from './access';
 import { setCoachStatus, showCoachToggle } from '../panel/panel';
@@ -145,21 +144,7 @@ async function think(view: BgaView) {
   }
   const key = decisionKey(view);
   const kind = (seg: number | null) => (seg == null ? null : TILE_BY_ID[letter].segments[seg]?.kind ?? null);
-  const cards = new Map<string, MoveCard | undefined>();
-  const card = (m: AiMove) => {
-    const k = outcomeKey(letter, m);
-    if (!cards.has(k)) {
-      try {
-        cards.set(k, explainMove(g, m));
-      } catch (err) {
-        console.warn('[coach] no pude calcular los hechos de la jugada:', err);
-        cards.set(k, undefined);
-      }
-    }
-    return cards.get(k);
-  };
   const toSuggestion = (m: AiMove, r: number, prob: number, extra: Partial<Suggestion> = {}): Suggestion => ({
-    card: card(m),
     rank: r + 1,
     x: m.x,
     y: m.y,
