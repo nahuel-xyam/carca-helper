@@ -9,6 +9,8 @@ let combinedEl: HTMLElement | null = null;
 let coachRowEl: HTMLElement | null = null;
 let coachToggle: { on: boolean; onChange: (on: boolean) => void } | null = null;
 let coachStatus = '';
+let autoToggle: { on: boolean; onChange: (on: boolean) => void } | null = null;
+let autoStatus = '';
 let isOpen = false;
 
 const selectedIds = new Set<string>();
@@ -158,13 +160,29 @@ export function setCoachStatus(text: string): void {
   renderCoachRow();
 }
 
-function renderCoachRow(): void {
-  if (!coachRowEl || !coachToggle) return;
-  const t = coachToggle;
-  coachRowEl.classList.remove('ctt-hidden');
-  coachRowEl.textContent = '';
-  const label = document.createElement('label');
-  label.className = 'ctt-coach-switch';
+/** Shows the auto-play switch under the suggestions one (only for the auto-play accounts). */
+export function showAutoplayToggle(on: boolean, onChange: (on: boolean) => void): void {
+  autoToggle = { on, onChange };
+  renderCoachRow();
+}
+
+/** Turns the auto-play switch off from code (e.g. the user didn't confirm the rivals). */
+export function setAutoplayToggle(on: boolean): void {
+  if (!autoToggle || autoToggle.on === on) return;
+  autoToggle.on = on;
+  renderCoachRow();
+}
+
+/** A short note under the auto-play switch; '' hides it. */
+export function setAutoplayStatus(text: string): void {
+  if (text === autoStatus) return;
+  autoStatus = text;
+  renderCoachRow();
+}
+
+function makeSwitch(t: { on: boolean; onChange: (on: boolean) => void }, label: string, tagText: string): HTMLElement {
+  const el = document.createElement('label');
+  el.className = 'ctt-coach-switch';
   const input = document.createElement('input');
   input.type = 'checkbox';
   input.checked = t.on;
@@ -177,17 +195,32 @@ function renderCoachRow(): void {
   const knob = document.createElement('span');
   knob.className = 'ctt-coach-knob';
   const text = document.createElement('span');
-  text.textContent = 'Sugerencias de jugadas';
+  text.textContent = label;
   const tag = document.createElement('span');
   tag.className = 'ctt-coach-tag';
-  tag.textContent = 'alpha';
-  label.append(input, knob, text, tag);
-  coachRowEl.appendChild(label);
-  if (t.on && coachStatus) {
-    const st = document.createElement('div');
-    st.className = 'ctt-coach-status';
-    st.textContent = coachStatus;
-    coachRowEl.appendChild(st);
+  tag.textContent = tagText;
+  el.append(input, knob, text, tag);
+  return el;
+}
+
+function statusLine(text: string): HTMLElement {
+  const st = document.createElement('div');
+  st.className = 'ctt-coach-status';
+  st.textContent = text;
+  return st;
+}
+
+function renderCoachRow(): void {
+  if (!coachRowEl || !coachToggle) return;
+  coachRowEl.classList.remove('ctt-hidden');
+  coachRowEl.textContent = '';
+  coachRowEl.appendChild(makeSwitch(coachToggle, 'Sugerencias de jugadas', 'alpha'));
+  if (coachToggle.on && coachStatus) coachRowEl.appendChild(statusLine(coachStatus));
+  if (autoToggle && coachToggle.on) {
+    const sw = makeSwitch(autoToggle, 'Auto-juego', 'test');
+    sw.classList.add('ctt-auto-switch');
+    coachRowEl.appendChild(sw);
+    if (autoToggle.on && autoStatus) coachRowEl.appendChild(statusLine(autoStatus));
   }
 }
 

@@ -380,6 +380,9 @@
   outline: 2px solid #fff;
   outline-offset: 1px;
 }
+.ctt-auto-switch {
+  margin-top: 5px;
+}
 .ctt-coach-tag {
   font-size: 9px;
   text-transform: uppercase;

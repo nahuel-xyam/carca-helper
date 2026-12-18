@@ -20,8 +20,8 @@ import { rotatedEdges, rotatedSegments } from './engine/geometry';
 import type { AiMove } from './ai/move';
 import { clearOverlay, renderOverlay, type Suggestion } from './overlay';
 import type { EvalRequest, EvalResponse, SearchRequest, SearchResponse } from './protocol';
-import { coachEnabled, setCoachEnabled } from './access';
-import { setCoachStatus, showCoachToggle } from '../panel/panel';
+import { autoplayEnabled, coachEnabled, setAutoplayEnabled, setCoachEnabled, setTableConfirmed, tableConfirmed } from './access';
+import { setAutoplayStatus, setAutoplayToggle, setCoachStatus, showAutoplayToggle, showCoachToggle } from '../panel/panel';
 
 const TOP = 5;
 const BUDGET_MS = 10000; // search time per decision (the 10x160 network evaluates ~12 positions/s on CPU wasm)
@@ -198,6 +198,37 @@ async function think(view: BgaView) {
   };
   draw();
   console.info(`[coach] búsqueda: ${sr.simulations} simulaciones en ${sr.ms} ms (${sr.detail})`);
+  // auto-play: only now, with the full search done, play its best move
+  if (ranked[0] && autoplayOn(view) && view.realTurn && autoSentKey !== key) {
+    autoSentKey = key;
+    const s0 = shown.suggestions[0];
+    setAutoplayStatus('jugando…');
+    window.postMessage({ source: 'CTT_', type: 'AUTOPLAY_MOVE', move: { x: s0.x, y: s0.y, ori: s0.ori, meeplePos: s0.meeplePos, handType: view.handType } }, '*');
+  }
+}
+
+/** Auto-play state: allowed for this account (sent by the page script), and the last decision played. */
+let autoAllowed = false;
+let autoShown = false;
+let autoSentKey = '';
+
+/** Auto-play is on for this table: switch on, account allowed, and the rivals confirmed as BGA test accounts. */
+function autoplayOn(view: BgaView): boolean {
+  return autoAllowed && coachEnabled() && autoplayEnabled() && view.tableId > 0 && tableConfirmed(view.tableId) === true;
+}
+
+/** Once per table, with auto-play on: ask whether every rival is a BGA test account. */
+function confirmTable(view: BgaView) {
+  if (!autoAllowed || !coachEnabled() || !autoplayEnabled() || view.spectator || !view.tableId) return;
+  if (tableConfirmed(view.tableId) != null) return;
+  const rivals = view.order.filter((id) => id !== view.me).map((id) => view.names[id] || String(id));
+  const ok = window.confirm(
+    `Auto-juego en la mesa ${view.tableId}\n\nRivales: ${rivals.join(', ')}\n\n` +
+      '¿Todos son cuentas de prueba de BGA que saben que es auto-juego?\n\n' +
+      'Aceptar: juega solo en esta mesa.  Cancelar: jugás vos.',
+  );
+  setTableConfirmed(view.tableId, ok);
+  setAutoplayStatus(ok ? '' : 'apagado en esta mesa (rivales no confirmados)');
 }
 
 function draw() {
@@ -221,8 +252,27 @@ async function onView(view: BgaView) {
       if (on && lastView) void onView(lastView);
     });
   }
+  if (autoAllowed && !autoShown) {
+    autoShown = true;
+    showAutoplayToggle(autoplayEnabled(), (on) => {
+      setAutoplayEnabled(on);
+      setAutoplayStatus('');
+      // turning it on asks again for this table
+      if (lastView?.tableId) setTableConfirmed(lastView.tableId, null);
+      if (on && lastView) {
+        confirmTable(lastView);
+        if (tableConfirmed(lastView.tableId) !== true) {
+          setAutoplayEnabled(false);
+          setAutoplayToggle(false);
+        }
+        lastKey = '';
+        void onView(lastView);
+      }
+    });
+  }
   lastView = view;
   if (!coachEnabled()) return;
+  confirmTable(view);
   if (!view.supported) setCoachStatus(view.reason ? `no disponible: ${view.reason}` : '');
   const ready = view.supported && view.myTurn && view.stateName === 'playTile' && !!view.handType;
   if (!ready) {
@@ -239,7 +289,7 @@ async function onView(view: BgaView) {
   }
   // a table in a background tab waits: the engine (one for every tab) goes to the
   // table on screen, and this one thinks when its tab is shown (visibilitychange)
-  if (document.hidden) return;
+  if (document.hidden && !autoplayOn(view)) return;
   if (busy) {
     pending = view;
     return;
@@ -259,7 +309,13 @@ async function onView(view: BgaView) {
 export function initCoach() {
   window.addEventListener('message', (ev: MessageEvent) => {
     if (ev.source !== window || ev.data?.source !== 'CTT_' || ev.data?.type !== 'COACH_VIEW') return;
+    autoAllowed = ev.data.autoplay === true;
     void onView(ev.data.view as BgaView);
+  });
+  window.addEventListener('message', (ev: MessageEvent) => {
+    if (ev.source !== window || ev.data?.source !== 'CTT_' || ev.data?.type !== 'AUTOPLAY_RESULT') return;
+    setAutoplayStatus(ev.data.ok ? '' : String(ev.data.text ?? 'error'));
+    if (!ev.data.ok) console.warn('[coach] auto-juego:', ev.data.text);
   });
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden && lastView) void onView(lastView);
