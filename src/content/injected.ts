@@ -11,7 +11,7 @@
  */
 
 import { readBgaView } from '../coach/bga-view';
-import { coachAllowed } from '../coach/access';
+import { autoplayAllowed, coachAllowed } from '../coach/access';
 
 const SOURCE = 'CTT_';
 
@@ -156,6 +156,65 @@ setInterval(() => {
     lastView = json;
     window.postMessage({ source: SOURCE, type: 'BOARD_VIEW', view }, '*');
     // alpha: only the allowed accounts get the coach
-    if (coachAllowed(gu.gamedatas?.players?.[gu.player_id]?.name)) window.postMessage({ source: SOURCE, type: 'COACH_VIEW', view }, '*');
+    const name = gu.gamedatas?.players?.[gu.player_id]?.name;
+    if (coachAllowed(name)) window.postMessage({ source: SOURCE, type: 'COACH_VIEW', view, autoplay: autoplayAllowed(name) }, '*');
   } catch { /* ignore */ }
 }, 700);
+
+// ── Auto-play (only accounts in AUTOPLAY_PLAYERS, at tables the user confirmed) ──
+// The coach (content script) sends the move its full search chose; it is sent to
+// BGA with the same actions as clicking the tile, confirming, and picking a meeple.
+interface AutoMove { x: number; y: number; ori: number; meeplePos: number | null; handType: string }
+let autoBusy = false;
+
+function autoReport(ok: boolean, text: string) {
+  window.postMessage({ source: SOURCE, type: 'AUTOPLAY_RESULT', ok, text }, '*');
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+async function autoplay(m: AutoMove): Promise<void> {
+  const gu: AnyObj | undefined = (window as AnyObj)['gameui'];
+  if (!gu || !autoplayAllowed(gu.gamedatas?.players?.[gu.player_id]?.name)) return;
+  const state = (): AnyObj => gu.last_server_state ?? gu.gamedatas?.gamestate ?? {};
+  const mine = () => !gu.isSpectator && gu.isCurrentPlayerActive?.() === true;
+  if (!mine() || state().name !== 'playTile') return autoReport(false, 'no es tu turno de poner ficha');
+  const hand: AnyObj[] = Object.values(gu.gamedatas?.hand ?? {}).filter(Boolean) as AnyObj[];
+  const tile = gu.gamedatas.hand?.[gu.current_tile_no] ?? hand[0];
+  if (!tile || String(tile.type) !== m.handType) return autoReport(false, 'la ficha en mano no es la que analizó el coach');
+  const tileId = String(tile.id);
+
+  try {
+    await gu.bga.actions.performAction('actPlayTile', { id: tileId, x: m.x, y: m.y, ori: m.ori });
+  } catch (e) {
+    return autoReport(false, `BGA rechazó la ficha: ${String(e)}`);
+  }
+
+  // then the meeple step (BGA skips it when there is nowhere to put one)
+  for (let i = 0; i < 100; i++) {
+    await sleep(200);
+    const st = state();
+    if (st.name === 'canPlayPartisan' && mine()) {
+      const spots: AnyObj[] = Object.values(st.args?.spots ?? {});
+      const ok = m.meeplePos != null && spots.some((s) => String(s.tile) === tileId && Number(s.pos) === m.meeplePos);
+      try {
+        if (m.meeplePos == null) await gu.bga.actions.performAction('actNoPartisan');
+        else if (ok) await gu.bga.actions.performAction('actPlayPartisan', { tile: tileId, pos: m.meeplePos, type: 'normal' });
+        else return autoReport(false, 'el meeple elegido no está permitido: ponelo vos');
+      } catch (e) {
+        return autoReport(false, `BGA rechazó el meeple: ${String(e)}`);
+      }
+      return autoReport(true, '');
+    }
+    if (st.name !== 'playTile' && st.name !== 'canPlayPartisan') return autoReport(true, '');
+    if (!mine()) return autoReport(true, '');
+  }
+  autoReport(false, 'BGA no pasó al paso del meeple');
+}
+
+window.addEventListener('message', (ev: MessageEvent) => {
+  if (ev.source !== window || ev.data?.source !== SOURCE || ev.data?.type !== 'AUTOPLAY_MOVE') return;
+  if (autoBusy) return;
+  autoBusy = true;
+  void autoplay(ev.data.move as AutoMove).finally(() => (autoBusy = false));
+});
