@@ -23,6 +23,8 @@ export interface BgaView {
   supported: boolean; // 2 players, base game only
   reason?: string;
   me: number; // our BGA player id
+  tableId: number;
+  names: Record<string, string>; // player id -> BGA name
   spectator: boolean;
   order: number[]; // BGA player ids in seat order
   colors: Record<string, number>; // 'rrggbb' -> player id
@@ -30,6 +32,7 @@ export interface BgaView {
   active: number; // player id whose turn it is
   stateName: string;
   myTurn: boolean;
+  realTurn: boolean; // our turn for real (myTurn may be forced by the debug tile)
   tileSize: number; // px per board cell (before zoom)
   tiles: BgaTile[];
   parts: { tile: number; pos: number; player: number }[];
@@ -68,7 +71,11 @@ export function readBgaView(): BgaView | null {
 
   const order: number[] = (gd.playerorder ?? Object.keys(gd.players)).map(Number);
   const colors: Record<string, number> = {};
-  for (const p of Object.values(gd.players) as AnyObj[]) colors[String(p.color).toLowerCase()] = Number(p.id);
+  const names: Record<string, string> = {};
+  for (const p of Object.values(gd.players) as AnyObj[]) {
+    colors[String(p.color).toLowerCase()] = Number(p.id);
+    names[String(p.id)] = String(p.name ?? '');
+  }
   const scores: Record<string, number> = {};
   for (const id of order) {
     const c = gu.scoreCtrl?.[id];
@@ -141,6 +148,8 @@ export function readBgaView(): BgaView | null {
     supported: !reason,
     reason,
     me: Number(gu.player_id),
+    tableId: Number(gu.table_id ?? new URLSearchParams(location.search).get('table') ?? 0),
+    names,
     spectator: !!gu.isSpectator,
     order,
     colors,
@@ -148,6 +157,7 @@ export function readBgaView(): BgaView | null {
     active: Number(state.active_player ?? 0),
     stateName: String(state.name ?? ''),
     myTurn: myTurn || !!debugType,
+    realTurn: myTurn,
     tileSize,
     tiles,
     parts,
