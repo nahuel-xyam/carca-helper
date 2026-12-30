@@ -9,7 +9,7 @@
 import * as ort from 'onnxruntime-web/webgpu';
 import { C, CHANNELS, encode, G, S } from '../coach/nn/encode';
 import { Game } from '../coach/engine/game';
-import { search, type Evaluation } from '../coach/search';
+import { search, type Evaluation, type SearchResult } from '../coach/search';
 import type { EvalRequest, EvalResponse, SearchRequest, SearchResponse } from '../coach/protocol';
 
 type EncodedPosition = { cells: ArrayLike<number>; nCells: number; globals: ArrayLike<number> };
@@ -184,32 +184,60 @@ async function evaluateGames(games: Game[]): Promise<Evaluation[]> {
   });
 }
 
-async function searchFrom(req: SearchRequest): Promise<SearchResponse> {
+/**
+ * On the CPU the network never lets go of the thread, so messages (a cancelled search)
+ * would wait until the search ends: this lets them in. Not a timer, those are slowed
+ * down in a hidden document.
+ */
+const breathe = () =>
+  new Promise<void>((resolve) => {
+    const { port1, port2 } = new MessageChannel();
+    port1.onmessage = () => {
+      port1.close();
+      resolve();
+    };
+    port2.postMessage(0);
+  });
+
+/** Searches under way: id -> cancelled? */
+const searches = new Map<string, boolean>();
+
+async function searchFrom(req: SearchRequest, to: unknown): Promise<SearchResponse> {
   let netMs = 0, calls = 0;
   const timed = async (games: Game[]) => {
     const t = performance.now();
     const out = await evaluateGames(games);
     netMs += performance.now() - t;
     calls++;
+    if (backend === 'wasm') await breathe();
     return out;
   };
-  const r = await search(timed, Game.fromSnapshot(req.snapshot), { budgetMs: req.budgetMs, batch: backend === 'webgpu' ? SEARCH_BATCH : 16 });
-  return {
+  const response = (r: SearchResult): SearchResponse => ({
     ok: true,
     moves: r.moves,
     simulations: r.simulations,
     ms: r.ms,
     detail: `red ${Math.round(netMs)} ms en ${calls} llamadas, ${backend}, hilos ${ort.env.wasm.numThreads}, aislado ${self.crossOriginIsolated}${gpuFailed ? ', la GPU se colgó antes' : ''}`,
-  };
+  });
+  searches.set(req.id, false);
+  const r = await search(timed, Game.fromSnapshot(req.snapshot), {
+    budgetMs: req.budgetMs,
+    batch: backend === 'webgpu' ? SEARCH_BATCH : 16,
+    cancelled: () => searches.get(req.id) === true,
+    progressMs: req.progressMs,
+    onProgress: (p) => void chrome.runtime.sendMessage({ type: 'CTT_COACH_PROGRESS', id: req.id, res: response(p), to }).catch(() => undefined),
+  }).finally(() => searches.delete(req.id));
+  return response(r);
 }
 
 // load the network (and prepare it on the GPU) as soon as the document opens, not on the first turn
 void getSession().catch((e) => console.warn('[coach] no pude cargar la red:', e));
 
 chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
+  if (msg?.type === 'CTT_COACH_CANCEL' && searches.has(msg.id)) searches.set(msg.id, true); // straight from the tab
   if (msg?.type !== 'CTT_COACH_RUN') return false;
   const req = msg.req as EvalRequest | SearchRequest;
-  (req.type === 'CTT_COACH_SEARCH' ? searchFrom(req) : evaluate(req))
+  (req.type === 'CTT_COACH_SEARCH' ? searchFrom(req, msg.to) : evaluate(req))
     .then(reply)
     .catch((e) => reply({ ok: false, error: String(e?.message ?? e) }));
   return true; // async reply
