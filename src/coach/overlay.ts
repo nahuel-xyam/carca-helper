@@ -31,6 +31,8 @@ export interface OverlayInfo {
   color: string; // our meeple colour, 'rrggbb'
   /** meeples as read from the board, shown so a misread board is easy to spot */
   meeples?: { free: number; placed: number; rivalFree: number };
+  /** the search is still running: these are not the final suggestions */
+  thinking?: boolean;
 }
 
 const ROOT_ID = 'ctt-coach';
@@ -221,7 +223,8 @@ export function renderOverlay(suggestions: Suggestion[], info: OverlayInfo): boo
   const surface = document.getElementById('map_scrollable_oversurface');
   if (!surface) return false;
   ensureStyle();
-  // keep the list's scroll/hover state simple: rebuild both parts
+  // rebuild both parts; a suggestion the user tapped stays selected if it is still listed
+  const pinnedKey = document.querySelector<HTMLElement>(`#${LIST_ID} .ctt-row[data-pinned]`)?.dataset.move;
   clearOverlay();
   const root = document.createElement('div');
   root.id = ROOT_ID;
@@ -250,8 +253,8 @@ export function renderOverlay(suggestions: Suggestion[], info: OverlayInfo): boo
   list.id = LIST_ID;
   const head = document.createElement('div');
   head.className = 'ctt-lhead';
-  const searching = suggestions.some((s) => s.win == null);
-  head.innerHTML = `<span>Sugerencias</span><span>${searching ? 'pensando…' : 'ganar %'}</span>`;
+  const stage = suggestions.some((s) => s.win == null) ? 'pensando…' : info.thinking ? 'afinando…' : 'ganar %';
+  head.innerHTML = `<span>Sugerencias</span><span>${stage}</span>`;
   list.appendChild(head);
   draggable(list, head);
   if (info.meeples) {
@@ -275,6 +278,7 @@ export function renderOverlay(suggestions: Suggestion[], info: OverlayInfo): boo
     const row = document.createElement('div');
     row.className = 'ctt-row';
     row.title = tooltip(s);
+    row.dataset.move = `${s.x},${s.y},${s.ori},${s.meeplePos}`;
     row.appendChild(rank(s.rank, rare(s)));
     const tile = document.createElement('div');
     tile.className = 'ctt-tile';
@@ -306,9 +310,14 @@ export function renderOverlay(suggestions: Suggestion[], info: OverlayInfo): boo
     row.addEventListener('click', () => {
       if (pinned && pinned !== row) pinned.dispatchEvent(new Event('ctt-unpin'));
       pinned = pinned === row ? null : row;
+      row.toggleAttribute('data-pinned', pinned === row);
       show(pinned === row);
     });
-    row.addEventListener('ctt-unpin', () => show(false));
+    row.addEventListener('ctt-unpin', () => {
+      row.removeAttribute('data-pinned');
+      show(false);
+    });
+    if (row.dataset.move === pinnedKey) row.click();
     list.appendChild(row);
   }
   for (const c of cells.values()) root.appendChild(c.el);

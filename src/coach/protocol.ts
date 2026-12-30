@@ -24,6 +24,9 @@ export interface SearchRequest {
   type: 'CTT_COACH_SEARCH';
   snapshot: GameSnapshot;
   budgetMs: number;
+  /** report the result so far at this time (CTT_COACH_PROGRESS, with this id) */
+  progressMs: number;
+  id: string;
 }
 
 export interface SearchResponse {
@@ -33,4 +36,17 @@ export interface SearchResponse {
   simulations?: number;
   ms?: number;
   detail?: string;
+}
+
+/** The table moved on: end the search with this id, so the next decision doesn't wait for it. */
+export interface CancelRequest {
+  type: 'CTT_COACH_CANCEL';
+  id: string;
+}
+
+/** The search's result so far; the final one still comes as the answer to the request. */
+export interface SearchProgress {
+  type: 'CTT_COACH_PROGRESS';
+  id: string;
+  res: SearchResponse;
 }
