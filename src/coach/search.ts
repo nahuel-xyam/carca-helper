@@ -92,6 +92,11 @@ export interface SearchOptions {
   batch?: number;
   cPuct?: number;
   seed?: number;
+  /** called once, `progressMs` into the search, with the result so far (the search goes on) */
+  onProgress?: (r: SearchResult) => void;
+  progressMs?: number;
+  /** checked between batches: true ends the search early */
+  cancelled?: () => boolean;
 }
 
 /** Searches from `root` (a game with a tile in hand). The game itself is not modified. */
@@ -120,8 +125,22 @@ export async function search(evaluate: BatchEvaluator, root: Game, opts: SearchO
     }
   };
 
+  const result = (): SearchResult => ({
+    moves: rootNode.moves.map((move, a) => ({
+      move,
+      prior: rootNode.priors[a],
+      visits: rootNode.N[a],
+      q: rootNode.N[a] ? rootNode.W[a] / rootNode.N[a] : ev.value,
+      diff: rootNode.N[a] ? rootNode.D[a] / rootNode.N[a] : ev.scoreDiff,
+    })),
+    simulations: sims,
+    value: ev.value,
+    ms: Math.round(performance.now() - t0),
+  });
+
+  let reported = !opts.onProgress || opts.progressMs == null;
   let sims = 0;
-  while (sims < maxSims && performance.now() - t0 < opts.budgetMs) {
+  while (sims < maxSims && performance.now() - t0 < opts.budgetMs && !opts.cancelled?.()) {
     // collect up to `batch` leaves, each path held apart by a virtual loss
     const pending: { path: Step[]; g: Game; parent: Node; a: number; tile: string }[] = [];
     const claimed = new Set<Map<string, Node>>();
@@ -170,14 +189,12 @@ export async function search(evaluate: BatchEvaluator, root: Game, opts: SearchO
       backup(p.path, created.player, e.value, e.scoreDiff);
       sims++;
     });
+    // between batches: no virtual loss is pending, the counts are the real ones
+    if (!reported && performance.now() - t0 >= opts.progressMs!) {
+      reported = true;
+      opts.onProgress!(result());
+    }
   }
 
-  const moves: RootMove[] = rootNode.moves.map((move, a) => ({
-    move,
-    prior: rootNode.priors[a],
-    visits: rootNode.N[a],
-    q: rootNode.N[a] ? rootNode.W[a] / rootNode.N[a] : ev.value,
-    diff: rootNode.N[a] ? rootNode.D[a] / rootNode.N[a] : ev.scoreDiff,
-  }));
-  return { moves, simulations: sims, value: ev.value, ms: Math.round(performance.now() - t0) };
+  return result();
 }

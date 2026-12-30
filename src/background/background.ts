@@ -17,10 +17,15 @@ async function ensureOffscreen() {
   await creating;
 }
 
-chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
+chrome.runtime.onMessage.addListener((msg, sender, reply) => {
+  if (msg?.type === 'CTT_COACH_PROGRESS') {
+    // from the offscreen document (it can't reach tabs) to the table that asked
+    if (msg.to?.tabId != null) chrome.tabs.sendMessage(msg.to.tabId, { type: msg.type, id: msg.id, res: msg.res }, { frameId: msg.to.frameId ?? 0 }).catch(() => undefined);
+    return false;
+  }
   if (msg?.type !== 'CTT_COACH_EVAL' && msg?.type !== 'CTT_COACH_SEARCH') return false;
   ensureOffscreen()
-    .then(() => chrome.runtime.sendMessage({ type: 'CTT_COACH_RUN', req: msg }))
+    .then(() => chrome.runtime.sendMessage({ type: 'CTT_COACH_RUN', req: msg, to: { tabId: sender.tab?.id, frameId: sender.frameId } }))
     .then((res) => reply(res ?? { ok: false, error: 'sin respuesta del motor' }))
     .catch((e) => reply({ ok: false, error: String(e?.message ?? e) }));
   return true;

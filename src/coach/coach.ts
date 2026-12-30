@@ -4,9 +4,10 @@
  * encodes it, asks the service worker for the network's evaluation and draws the
  * top 5 placements on the board.
  *
- * Two steps: first the policy (what strong players would play) gives the boxes at
- * once; then the offscreen document runs a tree search (MCTS, as in training) for a
- * few seconds, playing the game forward with the tiles that may come. Its value
+ * Three stages: first the policy (what strong players would play) gives the boxes at
+ * once; then the offscreen document runs one tree search (MCTS, as in training),
+ * playing the game forward with the tiles that may come, which reports what it has
+ * halfway (PROGRESS_MS) and at the end (BUDGET_MS or the simulation cap). Its value
  * head knows the score, so the search ranks moves by our chance of winning the
  * game (behind: it looks for points; ahead: it plays safe); the boxes are re-ranked
  * and show that chance.
@@ -18,20 +19,33 @@ import { FEATURE_ORDER } from './engine/bga-map';
 import { TILE_BY_ID } from './engine/tiles';
 import { rotatedEdges, rotatedSegments } from './engine/geometry';
 import type { AiMove } from './ai/move';
+import type { RootMove } from './search';
 import { clearOverlay, renderOverlay, type Suggestion } from './overlay';
-import type { EvalRequest, EvalResponse, SearchRequest, SearchResponse } from './protocol';
+import type { CancelRequest, EvalRequest, EvalResponse, SearchProgress, SearchRequest, SearchResponse } from './protocol';
 import { autoplayEnabled, coachEnabled, setAutoplayEnabled, setCoachEnabled, setTableConfirmed, tableConfirmed } from './access';
 import { setAutoplayStatus, setAutoplayToggle, setCoachStatus, showAutoplayToggle, showCoachToggle } from '../panel/panel';
 
 const TOP = 5;
-const BUDGET_MS = 10000; // search time per decision (the 10x160 network evaluates ~12 positions/s on CPU wasm)
+const PROGRESS_MS = 6500; // the search shows what it has so far
+const BUDGET_MS = 13000; // search time per decision; with a good GPU the cap (3000, search.ts) comes first
 let lastKey = '';
 let busy = false;
 let pending: BgaView | null = null;
 let lastView: BgaView | null = null;
 /** meeples as the coach read them from the board: ours free / on the board, the rival's free */
 type MeepleInfo = { free: number; placed: number; rivalFree: number };
-let shown: { key: string; suggestions: Suggestion[]; view: BgaView; meeples: MeepleInfo } | null = null;
+let shown: { key: string; suggestions: Suggestion[]; view: BgaView; meeples: MeepleInfo; thinking: boolean } | null = null;
+/** The search under way, waiting for its halfway report. */
+let progress: { id: string; show: (r: SearchResponse) => void } | null = null;
+
+/** The decision being thought about is over: its search ends now and its answer is ignored. */
+function abandon() {
+  lastKey = '';
+  shown = null;
+  clearOverlay();
+  if (progress) chrome.runtime.sendMessage({ type: 'CTT_COACH_CANCEL', id: progress.id } satisfies CancelRequest).catch(() => undefined);
+  progress = null;
+}
 
 /** What identifies a decision: the board, the meeples, whose turn and the tile in hand. */
 function decisionKey(v: BgaView) {
@@ -91,7 +105,33 @@ function retryLater() {
   }, RETRY_MS);
 }
 
+/** The search's moves, best first: equivalent moves pooled, at most TOP. */
+function rankSearch(letter: string, moves: RootMove[]) {
+  const pooled = new Map<string, { m: AiMove; n: number; w: number; d: number; p: number; best: number }>();
+  for (const r of moves) {
+    const k = outcomeKey(letter, r.move);
+    const t = pooled.get(k) ?? { m: r.move, n: 0, w: 0, d: 0, p: 0, best: -1 };
+    t.n += r.visits;
+    t.w += r.q * r.visits;
+    t.d += r.diff * r.visits;
+    t.p += r.prior;
+    if (r.visits > t.best) {
+      t.best = r.visits;
+      t.m = r.move;
+    }
+    pooled.set(k, t);
+  }
+  // rank by a pessimistic estimate of the chance of winning: a move tried a few
+  // times can look good by luck, so its mean is lowered by its uncertainty
+  const lcb = (t: { n: number; w: number }) => t.w / t.n - 1 / Math.sqrt(t.n);
+  return [...pooled.values()]
+    .filter((t) => t.n > 0)
+    .sort((a, b) => lcb(b) - lcb(a) || b.n - a.n)
+    .slice(0, TOP);
+}
+
 async function think(view: BgaView) {
+  const key = decisionKey(view);
   const built = buildGame(view, view.handType!);
   if ('error' in built) {
     console.warn('[coach]', built.error);
@@ -123,10 +163,11 @@ async function think(view: BgaView) {
   if (!res.ok || !res.logits) {
     console.warn('[coach] evaluación falló:', res.error);
     setCoachStatus(`no disponible: ${res.error ?? 'error del motor'}`);
-    retryLater();
+    if (lastKey === key) retryLater();
     return;
   }
   setCoachStatus('');
+  if (lastKey !== key) return; // the table moved on meanwhile
   const max = Math.max(...res.logits);
   const p = res.logits.map((l) => Math.exp(l - max));
   const sum = p.reduce((a, b) => a + b, 0);
@@ -142,7 +183,6 @@ async function think(view: BgaView) {
       if (p[k] > p[gr.k]) gr.k = k;
     }
   }
-  const key = decisionKey(view);
   const kind = (seg: number | null) => (seg == null ? null : TILE_BY_ID[letter].segments[seg]?.kind ?? null);
   const toSuggestion = (m: AiMove, r: number, prob: number, extra: Partial<Suggestion> = {}): Suggestion => ({
     rank: r + 1,
@@ -155,51 +195,34 @@ async function think(view: BgaView) {
     ...extra,
   });
 
-  // step 1: the policy alone, at once
+  // stage 1: the policy alone, at once
   const policy = [...groups.values()].sort((a, b) => b.p - a.p).slice(0, TOP);
-  shown = { key, suggestions: policy.map((c, r) => toSuggestion(e.legalMoves[c.k], r, c.p / sum)), view, meeples };
+  shown = { key, suggestions: policy.map((c, r) => toSuggestion(e.legalMoves[c.k], r, c.p / sum)), view, meeples, thinking: true };
   draw();
   console.info(`[coach] política en ${res.ms} ms; valor ${res.value?.toFixed(2)}`);
 
-  // step 2: tree search; equivalent moves pool their visits
-  const sr = await ask({ type: 'CTT_COACH_SEARCH', snapshot: built.snapshot, budgetMs: BUDGET_MS }, 2 * BUDGET_MS + 30000);
+  // stages 2 and 3: the tree search, halfway and finished; equivalent moves pool their visits
+  const showSearch = (sr: SearchResponse, final: boolean) => {
+    const ranked = rankSearch(letter, sr.moves!);
+    if (!ranked.length) return;
+    const suggestions = ranked.map((t, r) => toSuggestion(t.m, r, t.p, { win: (1 + t.w / t.n) / 2, margin: t.d / t.n }));
+    shown = { key, suggestions, view, meeples, thinking: !final };
+    draw();
+    console.info(`[coach] búsqueda ${final ? 'final' : 'parcial'}: ${sr.simulations} simulaciones en ${sr.ms} ms (${sr.detail})`);
+  };
+  const id = `${Date.now()}-${Math.random()}`;
+  progress = { id, show: (r) => lastKey === key && r.moves && showSearch(r, false) };
+  const sr = await ask({ type: 'CTT_COACH_SEARCH', snapshot: built.snapshot, budgetMs: BUDGET_MS, progressMs: PROGRESS_MS, id }, 2 * BUDGET_MS + 30000);
+  progress = null;
   if (!sr.ok || !sr.moves) {
     console.warn('[coach] búsqueda falló:', sr.error);
-    if (lastKey === key) retryLater(); // the policy boxes stay meanwhile
+    if (lastKey === key) retryLater(); // the boxes stay meanwhile
     return;
   }
   if (lastKey !== key) return; // the table moved on meanwhile
-  const pooled = new Map<string, { m: AiMove; n: number; w: number; d: number; p: number; best: number }>();
-  for (const r of sr.moves) {
-    const k = outcomeKey(letter, r.move);
-    const t = pooled.get(k) ?? { m: r.move, n: 0, w: 0, d: 0, p: 0, best: -1 };
-    t.n += r.visits;
-    t.w += r.q * r.visits;
-    t.d += r.diff * r.visits;
-    t.p += r.prior;
-    if (r.visits > t.best) {
-      t.best = r.visits;
-      t.m = r.move;
-    }
-    pooled.set(k, t);
-  }
-  // rank by a pessimistic estimate of the chance of winning: a move tried a few
-  // times can look good by luck, so its mean is lowered by its uncertainty
-  const lcb = (t: { n: number; w: number }) => t.w / t.n - 1 / Math.sqrt(t.n);
-  const ranked = [...pooled.values()]
-    .filter((t) => t.n > 0)
-    .sort((a, b) => lcb(b) - lcb(a) || b.n - a.n)
-    .slice(0, TOP);
-  shown = {
-    key,
-    suggestions: ranked.map((t, r) => toSuggestion(t.m, r, t.p, { win: (1 + t.w / t.n) / 2, margin: t.d / t.n })),
-    view,
-    meeples,
-  };
-  draw();
-  console.info(`[coach] búsqueda: ${sr.simulations} simulaciones en ${sr.ms} ms (${sr.detail})`);
+  showSearch(sr, true);
   // auto-play: only now, with the full search done, play its best move
-  if (ranked[0] && autoplayOn(view) && view.realTurn && autoSentKey !== key) {
+  if (shown?.key === key && !shown.thinking && shown.suggestions[0]?.win != null && autoplayOn(view) && view.realTurn && autoSentKey !== key) {
     autoSentKey = key;
     const s0 = shown.suggestions[0];
     setAutoplayStatus('jugando…');
@@ -235,7 +258,7 @@ function draw() {
   if (!shown || !coachEnabled()) return;
   const v = shown.view;
   const color = Object.entries(v.colors).find(([, id]) => id === v.active)?.[0] ?? 'ffffff';
-  renderOverlay(shown.suggestions, { tileSize: v.tileSize, artStyle: v.handArtStyle ?? '', spots: v.handSpots, color, meeples: shown.meeples });
+  renderOverlay(shown.suggestions, { tileSize: v.tileSize, artStyle: v.handArtStyle ?? '', spots: v.handSpots, color, meeples: shown.meeples, thinking: shown.thinking });
 }
 
 let toggleShown = false;
@@ -276,9 +299,8 @@ async function onView(view: BgaView) {
   if (!view.supported) setCoachStatus(view.reason ? `no disponible: ${view.reason}` : '');
   const ready = view.supported && view.myTurn && view.stateName === 'playTile' && !!view.handType;
   if (!ready) {
-    lastKey = '';
-    shown = null;
-    clearOverlay();
+    pending = null;
+    abandon();
     return;
   }
   const key = decisionKey(view);
@@ -291,6 +313,7 @@ async function onView(view: BgaView) {
   // table on screen, and this one thinks when its tab is shown (visibilitychange)
   if (document.hidden && !autoplayOn(view)) return;
   if (busy) {
+    abandon();
     pending = view;
     return;
   }
@@ -307,6 +330,9 @@ async function onView(view: BgaView) {
 }
 
 export function initCoach() {
+  chrome.runtime.onMessage.addListener((msg: SearchProgress) => {
+    if (msg?.type === 'CTT_COACH_PROGRESS' && msg.res.ok && progress?.id === msg.id) progress.show(msg.res);
+  });
   window.addEventListener('message', (ev: MessageEvent) => {
     if (ev.source !== window || ev.data?.source !== 'CTT_' || ev.data?.type !== 'COACH_VIEW') return;
     autoAllowed = ev.data.autoplay === true;
